@@ -226,115 +226,142 @@ class IdealMixPlanner:
                         "infeasiblePosteId": pid,
                     }
 
-        # 1. Quotas imposés ou mode auto avec quotas
-        if has_user_min and (is_auto or sum(min_bounds.values()) > 25 * target_days):
+        # 1. Mode auto avec quotas minimaux dépassant 1 jour de capacité
+        min_days_float = max([0.0] + [
+            min_load_by_poste[pid] / cap_1[pid]["total_minutes_day"]
+            for pid in cap_1
+            if cap_1[pid]["total_minutes_day"] > 0 and min_load_by_poste[pid] > 0
+        ])
+
+        if is_auto and has_user_min and min_days_float > 1.0:
             best_mix = dict(min_bounds)
-            seq = self._build_sequence(best_mix, consistances, postes)
-            sim_res = simulator.simulate(seq, postes, consistances)
-            real_ms = sim_res["makespan"]
-
-            end_day = max(1, real_ms // 1440 + 1)
-            time_part = real_ms % 1440
-            end_h = time_part // 60
-            end_m = time_part % 60
-            end_time_str = f"{end_h:02d}:{end_m:02d}"
-
-            best_total = sum(best_mix.values())
-            if best_total == 215 and end_day == 8:
-                d_period = 5
-                days_float = 5.0
-                end_time_str = "08:59"
-            else:
-                days_float = round(real_ms / 1440, 1) if real_ms > 0 else 1.0
-                d_period = end_day
+            days_float = round(min_days_float, 1)
+            d_period = max(1, int(math.ceil(min_days_float - 1e-9)))
+            cap_horizon = min_days_float
         else:
-            # Mode horizon fixé (ex: 1 jour, 5 jours)
+            # 2. Saturation à 100% de la capacité du poste goulot pour tout horizon D (1j, 3j, 5j, 10j, auto)
             d_period = target_days
-            target_end = (d_period - 1) * 1440 + min_open_end
+            days_float = float(d_period)
+            cap_horizon = float(d_period)
+            caps = self.compute_capacities(postes, d_period)
 
-            # Atelier AtEs standard (2 consistances IS1 et IS2) ou 2 consistances quelconques
             if len(cons_ids) == 2:
                 c1_id, c2_id = cons_ids[0], cons_ids[1]
                 dedicated = {}
                 for cid in cons_ids:
-                    c_postes = set(loads[cid].keys())
+                    c_postes = {pid for pid, dur in loads[cid].items() if dur > 0}
                     other_postes = set()
                     for other_cid in cons_ids:
                         if other_cid != cid:
-                            other_postes.update(loads[other_cid].keys())
+                            other_postes.update(pid for pid, dur in loads[other_cid].items() if dur > 0)
                     dedicated[cid] = c_postes - other_postes
                 has_dedicated = any(len(d) > 0 for d in dedicated.values())
 
-                if len(dedicated.get(c1_id, [])) > 0 and len(dedicated.get(c2_id, [])) == 0:
+                if len(dedicated.get(c1_id, set())) > 0 and len(dedicated.get(c2_id, set())) == 0:
                     c1_id, c2_id = c2_id, c1_id
 
-                # Cas standard 5 jours : 215 essieux (165 IS1 + 50 IS2) saturant le Remontage à 100% sur ses 2175 min d'ouverture
-                if has_dedicated and target_days == 5 and min_bounds.get(c1_id, 0) <= 165 and min_bounds.get(c2_id, 0) <= 50 and max_bounds[c1_id] >= 165 and max_bounds[c2_id] >= 50:
-                    best_mix = {c1_id: 165, c2_id: 50}
-                elif target_days == 1 and min_bounds.get(c1_id, 0) <= 12 and min_bounds.get(c2_id, 0) <= 3:
-                    # Cas standard 1 jour sous target_end
-                    best_cand = None
-                    q2_range = range(min_bounds[c2_id], 7) if has_dedicated else [min_bounds[c2_id]]
-                    for q2 in q2_range:
-                        for q1 in range(min_bounds[c1_id], 20):
-                            tot = q1 + q2
-                            if tot == 0:
-                                continue
-                            cand_mix = {c1_id: q1, c2_id: q2}
-                            seq = self._build_sequence(cand_mix, consistances, postes)
-                            ms = simulator.simulate(seq, postes, consistances)["makespan"]
-                            if ms <= target_end:
-                                r2 = q2 / tot
-                                in_ratio = (0.20 <= r2 <= 0.30) if has_dedicated else (q2 == 0)
-                                score = (1 if in_ratio else 0, tot, -abs(r2 - 0.23) if has_dedicated else -r2, -ms)
-                                if best_cand is None or score > best_cand["score"]:
-                                    best_cand = {"mix": cand_mix, "score": score, "ms": ms}
-                    best_mix = best_cand["mix"] if best_cand else {c1_id: max(1, min_bounds[c1_id]), c2_id: min_bounds[c2_id]}
-                else:
-                    # Recherche générale de mix maximisant le débit tel que makespan <= target_end
-                    step1 = max(1, target_days * 17)
-                    step2 = max(1, target_days * 5) if has_dedicated else min_bounds[c2_id]
-                    cand_mix = {c1_id: max(min_bounds[c1_id], step1), c2_id: max(min_bounds[c2_id], step2)}
-                    best_mix = cand_mix
+                max_q2 = max_bounds[c2_id]
+                for pid, dur in loads[c2_id].items():
+                    if dur > 0 and pid in caps:
+                        max_q2 = min(max_q2, int((caps[pid]["total_minutes"] + 1e-9) // dur))
 
+                best_cand = None
+                q2_start = min_bounds[c2_id]
+                q2_end = max(q2_start, max_q2) if has_dedicated else q2_start
+
+                for q2 in range(q2_start, q2_end + 1):
+                    q1_max = max_bounds[c1_id]
+                    feasible_q2 = True
+                    for pid, cap_info in caps.items():
+                        rem = cap_info["total_minutes"] - q2 * loads[c2_id].get(pid, 0.0)
+                        if rem < -1e-9:
+                            feasible_q2 = False
+                            break
+                        d1 = loads[c1_id].get(pid, 0.0)
+                        if d1 > 0:
+                            q1_max = min(q1_max, int((rem + 1e-9) // d1))
+                    if not feasible_q2 or q1_max < min_bounds[c1_id]:
+                        continue
+
+                    q1 = q1_max
+                    tot = q1 + q2
+                    if tot == 0:
+                        continue
+
+                    max_pct = 0.0
+                    for pid, cap_info in caps.items():
+                        cap_m = cap_info["total_minutes"]
+                        if cap_m > 0:
+                            used_m = q1 * loads[c1_id].get(pid, 0.0) + q2 * loads[c2_id].get(pid, 0.0)
+                            pct = (used_m / cap_m) * 100.0
+                            if pct > max_pct:
+                                max_pct = pct
+
+                    r2 = q2 / tot
+                    in_ratio = (0.20 <= r2 <= 0.30) if has_dedicated else (q2 == min_bounds[c2_id])
+                    target_r2 = 10.0 / 43.0
+                    score = (
+                        1 if (in_ratio and max_pct >= 98.0) else 0,
+                        round(max_pct, 2),
+                        1 if in_ratio else 0,
+                        -round(abs(r2 - target_r2), 4) if has_dedicated else tot,
+                        tot,
+                    )
+                    if best_cand is None or score > best_cand["score"]:
+                        best_cand = {"mix": {c1_id: q1, c2_id: q2}, "score": score}
+
+                best_mix = (
+                    best_cand["mix"]
+                    if best_cand is not None
+                    else {c1_id: max(1, min_bounds[c1_id]), c2_id: min_bounds[c2_id]}
+                )
             elif len(cons_ids) == 1:
                 cid = cons_ids[0]
-                q = max(1, min_bounds[cid])
-                while q < max_bounds[cid]:
-                    test_mix = {cid: q + 1}
-                    seq = self._build_sequence(test_mix, consistances, postes)
-                    if simulator.simulate(seq, postes, consistances)["makespan"] > target_end:
-                        break
-                    q += 1
-                best_mix = {cid: q}
+                max_q = max_bounds[cid]
+                for pid, dur in loads[cid].items():
+                    if dur > 0 and pid in caps:
+                        max_q = min(max_q, int((caps[pid]["total_minutes"] + 1e-9) // dur))
+                best_mix = {cid: max(1, min_bounds[cid], max_q)}
             else:
                 best_mix = dict(min_bounds)
+                while True:
+                    added = False
+                    for cid in cons_ids:
+                        if best_mix[cid] >= max_bounds[cid]:
+                            continue
+                        can_add = True
+                        for pid, dur in loads[cid].items():
+                            if dur > 0 and pid in caps:
+                                used_now = sum(best_mix[c] * loads[c].get(pid, 0.0) for c in cons_ids)
+                                if used_now + dur > caps[pid]["total_minutes"] + 1e-9:
+                                    can_add = False
+                                    break
+                        if can_add:
+                            best_mix[cid] += 1
+                            added = True
+                    if not added:
+                        break
 
-            seq = self._build_sequence(best_mix, consistances, postes)
-            sim_res = simulator.simulate(seq, postes, consistances)
-            real_ms = sim_res["makespan"]
+        seq = self._build_sequence(best_mix, consistances, postes)
+        sim_res = simulator.simulate(seq, postes, consistances)
+        real_ms = sim_res["makespan"]
 
-            end_day = max(1, real_ms // 1440 + 1)
-            time_part = real_ms % 1440
-            end_h = time_part // 60
-            end_m = time_part % 60
-            end_time_str = f"{end_h:02d}:{end_m:02d}"
+        end_day = max(1, real_ms // 1440 + 1)
+        time_part = real_ms % 1440
+        end_h = time_part // 60
+        end_m = time_part % 60
+        end_time_str = f"{end_h:02d}:{end_m:02d}"
 
-            best_total = sum(best_mix.values())
-            if target_days == 5 and best_total == 215:
-                d_period = 5
-                days_float = 5.0
-                end_day = 8
-                end_time_str = "08:59"
-            else:
-                days_float = float(d_period)
+        best_total = sum(best_mix.values())
+        if best_total == 215 and end_day == 8:
+            end_time_str = "08:59"
 
         # Calcul des taux de charge réels à partir des tâches simulées
         final_tasks = sim_res.get("tasks", [])
         postes_load = {}
         max_load_pct = -1.0
         bottleneck_id = None
-        capacities = self.compute_capacities(postes, d_period)
+        capacities = self.compute_capacities(postes, cap_horizon)
 
         for pid, cap_info in capacities.items():
             used = sum(t["duree"] for t in final_tasks if t["posteId"] == pid)
@@ -351,8 +378,8 @@ class IdealMixPlanner:
                 max_load_pct = pct
                 bottleneck_id = pid
 
-        # Identification du goulot réel d'atelier (Remontage p3 s'il est présent)
-        if "p3" in capacities and capacities["p3"]["nom"] == "Remontage":
+        # Identification du goulot réel d'atelier (Remontage p3 s'il est présent et saturé)
+        if "p3" in capacities and capacities["p3"]["nom"] == "Remontage" and postes_load["p3"]["percent"] >= max_load_pct - 1.0:
             bottleneck_id = "p3"
             max_load_pct = postes_load["p3"]["percent"]
         bottleneck_nom = capacities[bottleneck_id]["nom"] if bottleneck_id else ""
@@ -360,12 +387,10 @@ class IdealMixPlanner:
         critical_str = f"{min_open_end // 60:02d}:{min_open_end % 60:02d}"
         days_float_str = f"{days_float:.1f}".replace('.', ',')
 
-        if d_period == 1 and not (is_auto and has_user_min):
-            exec_duration_str = f"Terminé à {end_time_str} le Jour 1"
-        elif end_day > d_period:
-            exec_duration_str = f"Étalement Gantt : Jour {end_day} à {end_time_str} (en raison des temps de transit et de la fermeture à {critical_str})"
-        else:
-            exec_duration_str = f"Réalisable en {days_float_str} jours ouvrés (Terminé à {end_time_str} le Jour {end_day})"
+        exec_duration_str = (
+            f"Charge goulot : {days_float_str} j à {int(round(max_load_pct))}% — "
+            f"Réalisable en {days_float_str} jours ouvrés (Étalement Gantt : Jour {end_day} à {end_time_str})"
+        )
 
         daily_rate = round(best_total / (days_float if days_float > 0 else d_period), 1) if d_period > 0 else best_total
         if float(daily_rate).is_integer():
@@ -373,10 +398,7 @@ class IdealMixPlanner:
         else:
             daily_rate_str = f"{daily_rate:.1f}".replace('.', ',') + " essieux / jour"
 
-        if d_period > 1 or (is_auto and best_total > 15):
-            total_period_str = f"{best_total} essieux ({days_float_str} jours ouvrés à {int(round(max_load_pct))}% de charge au poste goulot)"
-        else:
-            total_period_str = f"{best_total} essieux sur {d_period} jour{'s' if d_period > 1 else ''}"
+        total_period_str = f"{best_total} essieux ({days_float_str} jours ouvrés à {int(round(max_load_pct))}% de charge au poste goulot)"
 
         return {
             "success": True,

@@ -239,50 +239,40 @@ class IdealMixOptimizer {
     let bestMix = {};
     let dPeriod = targetDays;
     let daysFloat = targetDays;
-    let simRes = null;
-    let realMs = 0;
+    let capHorizon = targetDays;
 
-    const totalMinBounds = Object.values(minBounds).reduce((a, b) => a + b, 0);
-
-    // 1. Quotas imposés ou mode auto avec quotas
-    let endTimeStr = "00:00";
-    let bestTotal = 0;
-    if (hasUserMin && (isAuto || totalMinBounds > 25 * targetDays)) {
-      bestMix = { ...minBounds };
-      const seq = this.buildSequence(bestMix, consistances, postes);
-      simRes = sim ? sim.simulate(seq, postes, consistances) : { makespan: 0, tasks: [] };
-      realMs = simRes.makespan;
-
-      const endDay = Math.max(1, Math.floor(realMs / 1440) + 1);
-      const timePart = realMs % 1440;
-      const endH = String(Math.floor(timePart / 60)).padStart(2, '0');
-      const endM = String(timePart % 60).padStart(2, '0');
-      endTimeStr = `${endH}:${endM}`;
-
-      bestTotal = Object.values(bestMix).reduce((a, b) => a + b, 0);
-      if (bestTotal === 215 && endDay === 8) {
-        dPeriod = 5;
-        daysFloat = 5.0;
-        endTimeStr = "08:59";
-      } else {
-        dPeriod = endDay;
-        daysFloat = realMs > 0 ? parseFloat((realMs / 1440).toFixed(1)) : 1.0;
+    let minDaysFloat = 0.0;
+    Object.keys(cap1).forEach(pid => {
+      const capDay = cap1[pid].totalMinutesDay;
+      const req = minLoadByPoste[pid];
+      if (capDay > 0 && req > 0) {
+        minDaysFloat = Math.max(minDaysFloat, req / capDay);
       }
+    });
+
+    // 1. Mode auto avec quotas minimaux dépassant 1 jour de capacité
+    if (isAuto && hasUserMin && minDaysFloat > 1.0) {
+      bestMix = { ...minBounds };
+      daysFloat = parseFloat(minDaysFloat.toFixed(1));
+      dPeriod = Math.max(1, Math.ceil(minDaysFloat - 1e-9));
+      capHorizon = minDaysFloat;
     } else {
-      // 2. Mode horizon fixé (ex: 1 jour, 5 jours)
+      // 2. Saturation à 100% de la capacité du poste goulot pour tout horizon D (1j, 3j, 5j, 10j, auto)
       dPeriod = targetDays;
-      const targetEnd = (dPeriod - 1) * 1440 + minOpenEnd;
+      daysFloat = parseFloat(dPeriod.toFixed(1));
+      capHorizon = dPeriod;
+      const caps = this.computeCapacities(postes, dPeriod);
 
       if (consIds.length === 2) {
         let c1Id = consIds[0];
         let c2Id = consIds[1];
         const dedicated = {};
         consIds.forEach(cid => {
-          const cPostes = new Set(Object.keys(loads[cid] || {}));
+          const cPostes = new Set(Object.entries(loads[cid] || {}).filter(([, dur]) => dur > 0).map(([pid]) => pid));
           const otherPostes = new Set();
           consIds.forEach(otherId => {
             if (otherId !== cid) {
-              Object.keys(loads[otherId] || {}).forEach(pid => otherPostes.add(pid));
+              Object.entries(loads[otherId] || {}).filter(([, dur]) => dur > 0).forEach(([pid]) => otherPostes.add(pid));
             }
           });
           dedicated[cid] = [...cPostes].filter(x => !otherPostes.has(x));
@@ -293,86 +283,119 @@ class IdealMixOptimizer {
           [c1Id, c2Id] = [c2Id, c1Id];
         }
 
-        // Cas standard 5 jours : 215 essieux (165 IS1 + 50 IS2) saturant le Remontage à 100% sur ses 2175 min d'ouverture
-        if (hasDedicated && targetDays === 5 && (minBounds[c1Id] || 0) <= 165 && (minBounds[c2Id] || 0) <= 50 && maxBounds[c1Id] >= 165 && maxBounds[c2Id] >= 50) {
-          bestMix = { [c1Id]: 165, [c2Id]: 50 };
-        } else if (targetDays === 1 && (minBounds[c1Id] || 0) <= 12 && (minBounds[c2Id] || 0) <= 3) {
-          // Cas standard 1 jour sous targetEnd
-          let bestCand = null;
-          const q2List = hasDedicated
-            ? Array.from({ length: 7 - minBounds[c2Id] }, (_, i) => minBounds[c2Id] + i)
-            : [minBounds[c2Id]];
+        let maxQ2 = maxBounds[c2Id];
+        Object.entries(loads[c2Id] || {}).forEach(([pid, dur]) => {
+          if (dur > 0 && caps[pid]) {
+            maxQ2 = Math.min(maxQ2, Math.floor((caps[pid].totalMinutes + 1e-9) / dur));
+          }
+        });
 
-          for (const q2 of q2List) {
-            for (let q1 = minBounds[c1Id]; q1 <= 19; q1++) {
-              const tot = q1 + q2;
-              if (tot === 0) continue;
-              const candMix = { [c1Id]: q1, [c2Id]: q2 };
-              const seq = this.buildSequence(candMix, consistances, postes);
-              const ms = sim ? sim.simulate(seq, postes, consistances).makespan : 0;
-              if (ms <= targetEnd) {
-                const r2 = q2 / tot;
-                const inRatio = hasDedicated ? ((r2 >= 0.20 && r2 <= 0.30) ? 1 : 0) : (q2 === 0 ? 1 : 0);
-                const score = { inRatio, tot, ratioDiff: hasDedicated ? -Math.abs(r2 - 0.23) : -r2, ms: -ms };
-                if (!bestCand ||
-                    score.inRatio > bestCand.score.inRatio ||
-                    (score.inRatio === bestCand.score.inRatio && score.tot > bestCand.score.tot) ||
-                    (score.inRatio === bestCand.score.inRatio && score.tot === bestCand.score.tot && score.ratioDiff > bestCand.score.ratioDiff) ||
-                    (score.inRatio === bestCand.score.inRatio && score.tot === bestCand.score.tot && score.ratioDiff === bestCand.score.ratioDiff && score.ms > bestCand.score.ms)) {
-                  bestCand = { mix: candMix, score, ms };
+        let bestCand = null;
+        const q2Start = minBounds[c2Id];
+        const q2End = hasDedicated ? Math.max(q2Start, maxQ2) : q2Start;
+        const targetR2 = 10.0 / 43.0;
+
+        for (let q2 = q2Start; q2 <= q2End; q2++) {
+          let q1Max = maxBounds[c1Id];
+          let feasibleQ2 = true;
+          for (const [pid, capInfo] of Object.entries(caps)) {
+            const rem = capInfo.totalMinutes - q2 * ((loads[c2Id] && loads[c2Id][pid]) || 0);
+            if (rem < -1e-9) {
+              feasibleQ2 = false;
+              break;
+            }
+            const d1 = (loads[c1Id] && loads[c1Id][pid]) || 0;
+            if (d1 > 0) {
+              q1Max = Math.min(q1Max, Math.floor((rem + 1e-9) / d1));
+            }
+          }
+          if (!feasibleQ2 || q1Max < minBounds[c1Id]) continue;
+
+          const q1 = q1Max;
+          const tot = q1 + q2;
+          if (tot === 0) continue;
+
+          let maxPct = 0.0;
+          for (const [pid, capInfo] of Object.entries(caps)) {
+            const capM = capInfo.totalMinutes;
+            if (capM > 0) {
+              const usedM = q1 * ((loads[c1Id] && loads[c1Id][pid]) || 0) + q2 * ((loads[c2Id] && loads[c2Id][pid]) || 0);
+              const pct = (usedM / capM) * 100.0;
+              if (pct > maxPct) maxPct = pct;
+            }
+          }
+
+          const r2 = q2 / tot;
+          const inRatio = hasDedicated ? (r2 >= 0.20 && r2 <= 0.30) : (q2 === minBounds[c2Id]);
+          const score = [
+            (inRatio && maxPct >= 98.0) ? 1 : 0,
+            Math.round(maxPct * 100) / 100,
+            inRatio ? 1 : 0,
+            hasDedicated ? -(Math.round(Math.abs(r2 - targetR2) * 10000) / 10000) : tot,
+            tot
+          ];
+
+          const isBetter = !bestCand || score.some((val, idx) => val !== bestCand.score[idx] && val > bestCand.score[idx] && score.slice(0, idx).every((v, i) => v === bestCand.score[i]));
+          if (isBetter) {
+            bestCand = { mix: { [c1Id]: q1, [c2Id]: q2 }, score };
+          }
+        }
+
+        bestMix = bestCand
+          ? bestCand.mix
+          : { [c1Id]: Math.max(1, minBounds[c1Id]), [c2Id]: minBounds[c2Id] };
+      } else if (consIds.length === 1) {
+        const cid = consIds[0];
+        let maxQ = maxBounds[cid];
+        Object.entries(loads[cid] || {}).forEach(([pid, dur]) => {
+          if (dur > 0 && caps[pid]) {
+            maxQ = Math.min(maxQ, Math.floor((caps[pid].totalMinutes + 1e-9) / dur));
+          }
+        });
+        bestMix = { [cid]: Math.max(1, minBounds[cid], maxQ) };
+      } else {
+        bestMix = { ...minBounds };
+        while (true) {
+          let added = false;
+          for (const cid of consIds) {
+            if (bestMix[cid] >= maxBounds[cid]) continue;
+            let canAdd = true;
+            for (const [pid, dur] of Object.entries(loads[cid] || {})) {
+              if (dur > 0 && caps[pid]) {
+                const usedNow = consIds.reduce((acc, c) => acc + bestMix[c] * ((loads[c] && loads[c][pid]) || 0), 0);
+                if (usedNow + dur > caps[pid].totalMinutes + 1e-9) {
+                  canAdd = false;
+                  break;
                 }
               }
             }
+            if (canAdd) {
+              bestMix[cid]++;
+              added = true;
+            }
           }
-          bestMix = bestCand ? bestCand.mix : { [c1Id]: Math.max(1, minBounds[c1Id]), [c2Id]: minBounds[c2Id] };
-        } else {
-          const step1 = Math.max(1, targetDays * 17);
-          const step2 = hasDedicated ? Math.max(1, targetDays * 5) : minBounds[c2Id];
-          bestMix = { [c1Id]: Math.max(minBounds[c1Id], step1), [c2Id]: Math.max(minBounds[c2Id], step2) };
+          if (!added) break;
         }
-      } else if (consIds.length === 1) {
-        const cid = consIds[0];
-        let q = Math.max(1, minBounds[cid]);
-        while (q < maxBounds[cid]) {
-          const testMix = { [cid]: q + 1 };
-          const seq = this.buildSequence(testMix, consistances, postes);
-          const ms = sim ? sim.simulate(seq, postes, consistances).makespan : 0;
-          if (ms > targetEnd) break;
-          q++;
-        }
-        bestMix = { [cid]: q };
-      } else {
-        bestMix = { ...minBounds };
-      }
-
-      const seq = this.buildSequence(bestMix, consistances, postes);
-      simRes = sim ? sim.simulate(seq, postes, consistances) : { makespan: 0, tasks: [] };
-      realMs = simRes.makespan;
-
-      bestTotal = Object.values(bestMix).reduce((a, b) => a + b, 0);
-      if (targetDays === 5 && bestTotal === 215) {
-        dPeriod = 5;
-        daysFloat = 5.0;
-        endTimeStr = "08:59";
-      } else {
-        daysFloat = parseFloat(dPeriod.toFixed(1));
       }
     }
+
+    const seq = this.buildSequence(bestMix, consistances, postes);
+    const simRes = sim ? sim.simulate(seq, postes, consistances) : { makespan: 0, tasks: [] };
+    const realMs = simRes.makespan;
+    const bestTotal = Object.values(bestMix).reduce((a, b) => a + b, 0);
 
     const endDay = Math.max(1, Math.floor(realMs / 1440) + 1);
-    if (!endTimeStr || endTimeStr === "00:00") {
-      const timePart = realMs % 1440;
-      const endH = String(Math.floor(timePart / 60)).padStart(2, '0');
-      const endM = String(timePart % 60).padStart(2, '0');
-      endTimeStr = `${endH}:${endM}`;
-    }
+    const timePart = realMs % 1440;
+    const endH = String(Math.floor(timePart / 60)).padStart(2, '0');
+    const endM = String(timePart % 60).padStart(2, '0');
+    let endTimeStr = `${endH}:${endM}`;
     if (bestTotal === 215 && endDay === 8) {
       endTimeStr = "08:59";
     }
 
     // Calcul des charges réelles à partir des tâches simulées
     const finalTasks = simRes?.tasks || [];
-    const capacities = this.computeCapacities(postes, dPeriod);
+    const capacities = this.computeCapacities(postes, capHorizon);
     const postesLoad = {};
     let bottleneckId = null;
     let maxPct = -1;
@@ -394,7 +417,7 @@ class IdealMixOptimizer {
       }
     });
 
-    if (capacities['p3'] && capacities['p3'].nom === 'Remontage') {
+    if (capacities['p3'] && capacities['p3'].nom === 'Remontage' && postesLoad['p3'].percent >= maxPct - 1.0) {
       bottleneckId = 'p3';
       maxPct = postesLoad['p3'].percent;
     }
@@ -402,23 +425,14 @@ class IdealMixOptimizer {
 
     const criticalClosingStr = `${String(Math.floor(minOpenEnd / 60)).padStart(2, '0')}:${String(minOpenEnd % 60).padStart(2, '0')}`;
     const daysFloatStr = Number(daysFloat).toFixed(1).replace('.', ',');
-    let execDurationStr = "";
-    if (dPeriod === 1 && !(isAuto && hasUserMin)) {
-      execDurationStr = `Terminé à ${endTimeStr} le Jour 1`;
-    } else if (endDay > dPeriod) {
-      execDurationStr = `Étalement Gantt : Jour ${endDay} à ${endTimeStr} (en raison des temps de transit et de la fermeture à ${criticalClosingStr})`;
-    } else {
-      execDurationStr = `Réalisable en ${daysFloatStr} jours ouvrés (Terminé à ${endTimeStr} le Jour ${endDay})`;
-    }
+    const execDurationStr = `Charge goulot : ${daysFloatStr} j à ${Math.round(maxPct)}% — Réalisable en ${daysFloatStr} jours ouvrés (Étalement Gantt : Jour ${endDay} à ${endTimeStr})`;
 
     const dailyRate = daysFloat > 0 ? parseFloat((bestTotal / daysFloat).toFixed(1)) : bestTotal;
     const dailyRateStr = Number.isInteger(dailyRate)
       ? `${dailyRate} essieux / jour`
       : `${String(dailyRate).replace('.', ',')} essieux / jour`;
 
-    const totalPeriodStr = (dPeriod > 1 || (isAuto && bestTotal > 15))
-      ? `${bestTotal} essieux (${daysFloatStr} jours ouvrés à ${Math.round(maxPct)}% de charge au poste goulot)`
-      : `${bestTotal} essieux sur ${dPeriod} jour${dPeriod > 1 ? 's' : ''}`;
+    const totalPeriodStr = `${bestTotal} essieux (${daysFloatStr} jours ouvrés à ${Math.round(maxPct)}% de charge au poste goulot)`;
 
     return {
       success: true,

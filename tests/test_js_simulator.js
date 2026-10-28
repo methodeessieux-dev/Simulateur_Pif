@@ -1,7 +1,10 @@
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { Simulator, parseTimeToMinutes, addActiveMinutes, getActiveOpeningMinutes } = require('../js/simulator.js');
 const { Optimizer } = require('../js/optimizer.js');
 const { defaultConfig, ConfigManager } = require('../js/config.js');
+const { IdealMixOptimizer } = require('../js/idealmix.js');
 
 console.log('--- TEST 1: defaultConfig & ConfigManager ---');
 assert.strictEqual(defaultConfig.postes[0].capaciteTampon, null);
@@ -179,5 +182,34 @@ assert.strictEqual(resOpen.stats.occupationByPoste.p_remontage.dureeUsinage, 435
 assert.strictEqual(resOpen.stats.occupationByPoste.p_remontage.capaciteMinutes, 435);
 assert.strictEqual(resOpen.stats.occupationByPoste.p_remontage.taux, 100);
 console.log('test_opening_hours_capacity PASSED !');
+
+console.log('--- TEST 7: IdealMixOptimizer all horizons 100% saturation ---');
+global.simulator = sim;
+const idealOpt = new IdealMixOptimizer();
+const realCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.json'), 'utf8'));
+const c1Id = realCfg.consistances[0].id;
+const c2Id = realCfg.consistances[1].id;
+
+const expectedHorizons = [
+  [1, 43, 33, 10, 435.0],
+  [3, 129, 99, 30, 1305.0],
+  [5, 215, 165, 50, 2175.0],
+  [10, 430, 330, 100, 4350.0],
+  ['auto', 43, 33, 10, 435.0]
+];
+
+for (const [hDays, expTotal, expQ1, expQ2, expCap] of expectedHorizons) {
+  const r = idealOpt.calculate(realCfg.consistances, realCfg.postes, {}, hDays);
+  assert.strictEqual(r.success, true);
+  assert.strictEqual(r.total, expTotal, `Expected total ${expTotal} for horizon ${hDays}, got ${r.total}`);
+  assert.strictEqual(r.mix[c1Id], expQ1);
+  assert.strictEqual(r.mix[c2Id], expQ2);
+  assert.strictEqual(r.bottleneckPosteId, 'p3');
+  assert.strictEqual(r.bottleneckPercent, 100.0);
+  assert.strictEqual(r.postesLoad.p3.usedMinutes, expCap);
+  assert.strictEqual(r.postesLoad.p3.capacityMinutes, expCap);
+  assert.strictEqual(r.postesLoad.p3.percent, 100.0);
+}
+console.log('test_idealmix_all_horizons PASSED !');
 
 console.log('ALL JS TESTS PASSED SUCCESSFULLY !');
