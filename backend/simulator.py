@@ -60,6 +60,53 @@ def add_active_minutes(t_start: int, duration: int, open_start: int, open_end: i
     return t
 
 
+def get_active_minutes_between(t_start: int, t_end: int, open_start: int, open_end: int) -> int:
+    """
+    Calcule uniquement les minutes comprises dans la plage d'ouverture quotidienne
+    [open_start, open_end] entre t_start et t_end.
+    Les heures de fermeture (nuit, hors plage) ne sont jamais comptées.
+    """
+    if t_end <= t_start:
+        return 0
+    active_length = open_end - open_start
+    if active_length <= 0 or active_length >= 1440:
+        return int(t_end - t_start)
+
+    def _active_from_zero(t: int) -> int:
+        if t <= 0:
+            return 0
+        full_days = t // 1440
+        rem = t % 1440
+        partial = max(0, min(rem, open_end) - open_start)
+        return full_days * active_length + partial
+
+    return _active_from_zero(int(t_end)) - _active_from_zero(int(t_start))
+
+
+def get_active_intervals_between(t_start: int, t_end: int, open_start: int, open_end: int) -> list[list[int]]:
+    """
+    Découpe l'intervalle [t_start, t_end] en segments actifs compris dans les plages
+    d'ouverture quotidiennes [day * 1440 + open_start, day * 1440 + open_end].
+    """
+    if t_end <= t_start:
+        return []
+    active_length = open_end - open_start
+    if active_length <= 0 or active_length >= 1440:
+        return [[int(t_start), int(t_end)]]
+
+    intervals = []
+    start_day = max(0, int(t_start) // 1440)
+    end_day = max(0, int(t_end) // 1440)
+    for day in range(start_day, end_day + 1):
+        w_start = day * 1440 + open_start
+        w_end = day * 1440 + open_end
+        seg_start = max(int(t_start), w_start)
+        seg_end = min(int(t_end), w_end)
+        if seg_end > seg_start:
+            intervals.append([seg_start, seg_end])
+    return intervals
+
+
 def get_active_opening_minutes(makespan: int, open_start_str: str | None = None, open_end_str: str | None = None) -> int:
     """
     Calcule les minutes réelles de disponibilité/ouverture d'un poste comprises dans la période [0, makespan].
@@ -72,11 +119,7 @@ def get_active_opening_minutes(makespan: int, open_start_str: str | None = None,
     if open_end <= open_start:
         open_start = 0
         open_end = 1440
-    daily_open = open_end - open_start
-    full_days = makespan // 1440
-    rem = makespan % 1440
-    partial_open = max(0, min(rem, open_end) - open_start)
-    return full_days * daily_open + partial_open
+    return get_active_minutes_between(0, makespan, open_start, open_end)
 
 
 class Simulator:
@@ -191,7 +234,10 @@ class Simulator:
                     "delai": 0,
                     "attente": 0,
                     "blocage": 0,
+                    "blocageSegments": [],
                     "attenteTampon": 0,
+                    "openStart": open_start,
+                    "openEnd": open_end,
                     "isPreload": True,
                 })
 
@@ -241,9 +287,20 @@ class Simulator:
                     prev_task = essieu_tasks[-1]
                     prev_poste = poste_map[prev_task["posteId"]]
                     prev_departure = t_arr - delai
-                    prev_blocage = max(0, prev_departure - prev_task["end"])
+                    prev_blocage = get_active_minutes_between(
+                        prev_task["end"],
+                        prev_departure,
+                        prev_poste["openStart"],
+                        prev_poste["openEnd"],
+                    )
                     prev_task["departure"] = prev_departure
                     prev_task["blocage"] = prev_blocage
+                    prev_task["blocageSegments"] = get_active_intervals_between(
+                        prev_task["end"],
+                        prev_departure,
+                        prev_poste["openStart"],
+                        prev_poste["openEnd"],
+                    )
                     prev_poste["slots"][prev_task["slotIdx"]] = prev_departure
 
                 # 4. Planifier l'usinage sur ce poste
@@ -255,7 +312,9 @@ class Simulator:
                 start_time = add_active_minutes(start_earliest, 0, poste["openStart"], poste["openEnd"])
                 end_time = add_active_minutes(start_time, duree, poste["openStart"], poste["openEnd"])
 
-                attente_tampon = max(0, start_time - t_arr)
+                attente_tampon = get_active_minutes_between(
+                    t_arr, start_time, poste["openStart"], poste["openEnd"]
+                )
                 if start_time > t_arr:
                     poste["buffer_intervals"].append((t_arr, start_time))
 
@@ -278,7 +337,10 @@ class Simulator:
                     "delai": delai,
                     "attente": attente_tampon,
                     "blocage": 0,
+                    "blocageSegments": [],
                     "attenteTampon": attente_tampon,
+                    "openStart": poste["openStart"],
+                    "openEnd": poste["openEnd"],
                 }
                 essieu_tasks.append(task)
                 tasks.append(task)

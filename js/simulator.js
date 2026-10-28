@@ -70,6 +70,46 @@ function addActiveMinutes(tStart, duration, openStart, openEnd) {
   return t;
 }
 
+function getActiveMinutesBetween(tStart, tEnd, openStart, openEnd) {
+  if (tEnd <= tStart) return 0;
+  const activeLength = openEnd - openStart;
+  if (activeLength <= 0 || activeLength >= 1440) {
+    return tEnd - tStart;
+  }
+
+  const activeFromZero = (t) => {
+    if (t <= 0) return 0;
+    const fullDays = Math.floor(t / 1440);
+    const rem = t % 1440;
+    const partial = Math.max(0, Math.min(rem, openEnd) - openStart);
+    return fullDays * activeLength + partial;
+  };
+
+  return activeFromZero(tEnd) - activeFromZero(tStart);
+}
+
+function getActiveIntervalsBetween(tStart, tEnd, openStart, openEnd) {
+  if (tEnd <= tStart) return [];
+  const activeLength = openEnd - openStart;
+  if (activeLength <= 0 || activeLength >= 1440) {
+    return [[tStart, tEnd]];
+  }
+
+  const intervals = [];
+  const startDay = Math.max(0, Math.floor(tStart / 1440));
+  const endDay = Math.max(0, Math.floor(tEnd / 1440));
+  for (let day = startDay; day <= endDay; day++) {
+    const wStart = day * 1440 + openStart;
+    const wEnd = day * 1440 + openEnd;
+    const segStart = Math.max(tStart, wStart);
+    const segEnd = Math.min(tEnd, wEnd);
+    if (segEnd > segStart) {
+      intervals.push([segStart, segEnd]);
+    }
+  }
+  return intervals;
+}
+
 function getActiveOpeningMinutes(makespan, openStartStr, openEndStr) {
   if (makespan <= 0) return 0;
   let openStart = parseTimeToMinutes(openStartStr || '00:00');
@@ -78,11 +118,7 @@ function getActiveOpeningMinutes(makespan, openStartStr, openEndStr) {
     openStart = 0;
     openEnd = 1440;
   }
-  const dailyOpen = openEnd - openStart;
-  const fullDays = Math.floor(makespan / 1440);
-  const rem = makespan % 1440;
-  const partialOpen = Math.max(0, Math.min(rem, openEnd) - openStart);
-  return fullDays * dailyOpen + partialOpen;
+  return getActiveMinutesBetween(0, makespan, openStart, openEnd);
 }
 
 class Simulator {
@@ -216,7 +252,10 @@ class Simulator {
           delai: 0,
           attente: 0,
           blocage: 0,
+          blocageSegments: [],
           attenteTampon: 0,
+          openStart,
+          openEnd,
           isPreload: true
         });
       });
@@ -266,9 +305,20 @@ class Simulator {
           const prevTask = essieuTasks[essieuTasks.length - 1];
           const prevPoste = posteMap[prevTask.posteId];
           const prevDeparture = tArr - delai;
-          const prevBlocage = Math.max(0, prevDeparture - prevTask.end);
+          const prevBlocage = getActiveMinutesBetween(
+            prevTask.end,
+            prevDeparture,
+            prevPoste.openStart,
+            prevPoste.openEnd
+          );
           prevTask.departure = prevDeparture;
           prevTask.blocage = prevBlocage;
+          prevTask.blocageSegments = getActiveIntervalsBetween(
+            prevTask.end,
+            prevDeparture,
+            prevPoste.openStart,
+            prevPoste.openEnd
+          );
           prevPoste.slots[prevTask.slotIdx] = prevDeparture;
         }
 
@@ -281,7 +331,12 @@ class Simulator {
         const startTime = addActiveMinutes(startEarliest, 0, poste.openStart, poste.openEnd);
         const endTime = addActiveMinutes(startTime, duree, poste.openStart, poste.openEnd);
 
-        const attenteTampon = Math.max(0, startTime - tArr);
+        const attenteTampon = getActiveMinutesBetween(
+          tArr,
+          startTime,
+          poste.openStart,
+          poste.openEnd
+        );
         if (startTime > tArr) {
           poste.bufferIntervals.push([tArr, startTime]);
         }
@@ -305,7 +360,10 @@ class Simulator {
           delai,
           attente: attenteTampon,
           blocage: 0,
-          attenteTampon
+          blocageSegments: [],
+          attenteTampon,
+          openStart: poste.openStart,
+          openEnd: poste.openEnd
         };
         essieuTasks.push(task);
         tasks.push(task);
@@ -380,7 +438,16 @@ class Simulator {
 if (typeof window !== 'undefined') {
   window.simulator = new Simulator();
   window.getActiveOpeningMinutes = getActiveOpeningMinutes;
+  window.getActiveMinutesBetween = getActiveMinutesBetween;
+  window.getActiveIntervalsBetween = getActiveIntervalsBetween;
 }
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { Simulator, parseTimeToMinutes, addActiveMinutes, getActiveOpeningMinutes };
+  module.exports = {
+    Simulator,
+    parseTimeToMinutes,
+    addActiveMinutes,
+    getActiveOpeningMinutes,
+    getActiveMinutesBetween,
+    getActiveIntervalsBetween
+  };
 }

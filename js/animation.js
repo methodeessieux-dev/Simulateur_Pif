@@ -138,8 +138,14 @@ class WorkshopAnimator {
     activeTasks.forEach(task => {
       const slot = document.getElementById(`anim-slot-${task.posteId}-${task.slotIdx}`);
       if (slot) {
-        const isBlocked = t >= task.end && (task.departure || task.end) > t;
-        const progress = isBlocked ? 100 : Math.min(100, Math.max(0, ((t - task.start) / task.duree) * 100));
+        const timeOfDay = t % 1440;
+        const openStart = typeof task.openStart === 'number' ? task.openStart : 0;
+        const openEnd = typeof task.openEnd === 'number' ? task.openEnd : 1440;
+        const isOpenNow = (openEnd <= openStart || openEnd - openStart >= 1440)
+          ? true
+          : (timeOfDay >= openStart && timeOfDay < openEnd);
+        const isBlocked = isOpenNow && task.blocage > 0 && t >= task.end && (task.departure || task.end) > t;
+        const progress = t >= task.end ? 100 : Math.min(100, Math.max(0, ((t - task.start) / Math.max(1, task.duree)) * 100));
         slot.innerHTML = `
           <div class="anim-essieu-card" style="border-color:${isBlocked ? '#ef4444' : task.consistanceCouleur}">
             <div class="anim-essieu-dot" style="background:${isBlocked ? '#ef4444' : task.consistanceCouleur}"></div>

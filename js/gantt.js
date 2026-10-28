@@ -48,9 +48,96 @@ class GanttRenderer {
     this._draw(label);
   }
 
+  _parseTime(timeStr) {
+    if (typeof timeStr === 'number') return timeStr;
+    if (!timeStr) return 0;
+    if (timeStr === '24:00') return 1440;
+    const [h, m] = String(timeStr).split(':').map(Number);
+    const total = (h || 0) * 60 + (m || 0);
+    if (total === 23 * 60 + 59) return 1440;
+    return total;
+  }
+
+  _getPosteOpeningBounds(posteId) {
+    const taskWithBounds = this.tasks.find(
+      t => t.posteId === posteId && typeof t.openStart === 'number' && typeof t.openEnd === 'number'
+    );
+    let openStart = 0;
+    let openEnd = 1440;
+    if (taskWithBounds) {
+      openStart = taskWithBounds.openStart;
+      openEnd = taskWithBounds.openEnd;
+    } else {
+      const poste = (this.postes || []).find(p => p.id === posteId);
+      if (poste) {
+        openStart = this._parseTime(poste.openStart || '00:00');
+        openEnd = this._parseTime(poste.openEnd || '23:59');
+      }
+    }
+    if (openEnd <= openStart || openEnd - openStart >= 1440) {
+      return { openStart: 0, openEnd: 1440 };
+    }
+    return { openStart, openEnd };
+  }
+
+  _getActiveSegments(tStart, tEnd, openStart, openEnd) {
+    if (tEnd <= tStart) return [];
+    const activeLength = openEnd - openStart;
+    if (activeLength <= 0 || activeLength >= 1440) {
+      return [[tStart, tEnd]];
+    }
+    const segments = [];
+    const startDay = Math.max(0, Math.floor(tStart / 1440));
+    const endDay = Math.max(0, Math.floor(tEnd / 1440));
+    for (let day = startDay; day <= endDay; day++) {
+      const wStart = day * 1440 + openStart;
+      const wEnd = day * 1440 + openEnd;
+      const segStart = Math.max(tStart, wStart);
+      const segEnd = Math.min(tEnd, wEnd);
+      if (segEnd > segStart) {
+        segments.push([segStart, segEnd]);
+      }
+    }
+    return segments;
+  }
+
+  _getClosedSegments(maxTime, openStart, openEnd) {
+    const activeLength = openEnd - openStart;
+    if (activeLength <= 0 || activeLength >= 1440 || maxTime <= 0) {
+      return [];
+    }
+    const raw = [];
+    const maxDay = Math.floor(maxTime / 1440);
+    for (let day = 0; day <= maxDay; day++) {
+      const dayStart = day * 1440;
+      const dayEnd = (day + 1) * 1440;
+      const wStart = dayStart + openStart;
+      const wEnd = dayStart + openEnd;
+      if (openStart > 0) {
+        const s1 = Math.max(0, dayStart);
+        const e1 = Math.min(maxTime, wStart);
+        if (e1 > s1) raw.push([s1, e1]);
+      }
+      if (openEnd < 1440) {
+        const s2 = Math.max(0, wEnd);
+        const e2 = Math.min(maxTime, dayEnd);
+        if (e2 > s2) raw.push([s2, e2]);
+      }
+    }
+    const merged = [];
+    for (const [s, e] of raw) {
+      if (merged.length > 0 && merged[merged.length - 1][1] >= s) {
+        merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], e);
+      } else {
+        merged.push([s, e]);
+      }
+    }
+    return merged;
+  }
+
   _draw(label) {
     if (this.container) this.container.innerHTML = '';
-    const HEADER_HEIGHT = 48;
+    const HEADER_HEIGHT = 54;
     const ROW_HEIGHT = 38;
     const LABEL_WIDTH = 160;
     const MIN_DURATION_WIDTH = 2;
@@ -58,9 +145,17 @@ class GanttRenderer {
     // Calculer les lignes (poste × slot)
     const rows = [];
     this.postes.forEach(poste => {
+      const bounds = this._getPosteOpeningBounds(poste.id);
       const maxSlot = Math.max(0, ...this.tasks.filter(t => t.posteId === poste.id).map(t => t.slotIdx));
       for (let s = 0; s <= maxSlot; s++) {
-        rows.push({ posteId: poste.id, posteNom: poste.nom, slot: s, label: s === 0 ? poste.nom : `↳ Emplac. ${s + 1}` });
+        rows.push({
+          posteId: poste.id,
+          posteNom: poste.nom,
+          slot: s,
+          openStart: bounds.openStart,
+          openEnd: bounds.openEnd,
+          label: s === 0 ? poste.nom : `↳ Emplac. ${s + 1}`
+        });
       }
     });
 
@@ -69,83 +164,82 @@ class GanttRenderer {
       return;
     }
 
+    const hasOpeningHours = rows.some(r => r.openStart > 0 || r.openEnd < 1440) || this.makespan >= 360;
+    const horizonMax = (hasOpeningHours && this.makespan <= 1275)
+      ? Math.max(this.makespan, 1275)
+      : Math.max(this.makespan, 1);
+
     const totalWidth = this.container.clientWidth || 800;
-    const contentWidth = (totalWidth - LABEL_WIDTH) * this.zoom;
+    const contentWidth = (totalWidth - LABEL_WIDTH - 16) * this.zoom;
+    const svgWidth = Math.max(totalWidth, LABEL_WIDTH + contentWidth + 16);
     const svgHeight = HEADER_HEIGHT + rows.length * ROW_HEIGHT + 20;
-    const timeScale = contentWidth / Math.max(this.makespan, 1);
+    const timeScale = contentWidth / Math.max(horizonMax, 1);
 
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('width', totalWidth);
+    svg.setAttribute('width', svgWidth);
     svg.setAttribute('height', svgHeight);
     svg.style.cssText = 'display:block; overflow:visible; user-select:none;';
 
-    // Motif SVG hachuré pour le blocage machine
+    // Motifs SVG (blocage machine + fermeture poste)
     const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
     defs.innerHTML = `
       <pattern id="gantt-blocking-pattern" width="10" height="10" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
         <rect width="10" height="10" fill="rgba(220, 38, 38, 0.45)" />
         <line x1="0" y1="0" x2="0" y2="10" stroke="rgba(239, 68, 68, 0.85)" stroke-width="4" />
       </pattern>
+      <pattern id="gantt-closed-pattern" width="8" height="8" patternTransform="rotate(-45 0 0)" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8" fill="rgba(2, 6, 23, 0.45)" />
+        <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(15, 23, 42, 0.65)" stroke-width="3" />
+      </pattern>
     `;
     svg.appendChild(defs);
 
     // Fond
     const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    bg.setAttribute('width', totalWidth); bg.setAttribute('height', svgHeight);
+    bg.setAttribute('width', svgWidth); bg.setAttribute('height', svgHeight);
     bg.setAttribute('fill', 'rgba(15,23,42,0.6)'); bg.setAttribute('rx', '12');
     svg.appendChild(bg);
 
     if (label) {
       const lbl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      lbl.setAttribute('x', LABEL_WIDTH + 8); lbl.setAttribute('y', 18);
-      lbl.setAttribute('fill', 'rgba(248,166,64,0.8)'); lbl.setAttribute('font-size', '11');
+      lbl.setAttribute('x', LABEL_WIDTH + 8); lbl.setAttribute('y', 16);
+      lbl.setAttribute('fill', 'rgba(248,166,64,0.85)'); lbl.setAttribute('font-size', '11');
+      lbl.setAttribute('font-weight', '600');
       lbl.setAttribute('font-family', 'Inter, sans-serif');
       lbl.textContent = label;
       svg.appendChild(lbl);
     }
 
-    // Grille temporelle (repères toutes les ~60 min ou selon makespan)
-    const step = this._niceStep(this.makespan);
-    const gridG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    for (let t = 0; t <= this.makespan; t += step) {
-      const x = LABEL_WIDTH + t * timeScale;
-      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-      line.setAttribute('x1', x); line.setAttribute('x2', x);
-      line.setAttribute('y1', HEADER_HEIGHT); line.setAttribute('y2', svgHeight);
-      line.setAttribute('stroke', 'rgba(148,163,184,0.12)'); line.setAttribute('stroke-width', '1');
-      gridG.appendChild(line);
-
-      const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      txt.setAttribute('x', x + 3); txt.setAttribute('y', HEADER_HEIGHT - 6);
-      txt.setAttribute('fill', 'rgba(148,163,184,0.7)'); txt.setAttribute('font-size', '10');
-      txt.setAttribute('font-family', 'Inter, sans-serif');
-      
-      let labelText = `${t} min`;
-      if (this.makespan > 1440) {
-        const day = Math.floor(t / 1440) + 1;
-        const timePart = t % 1440;
-        const h = Math.floor(timePart / 60);
-        const m = timePart % 60;
-        labelText = `J${day} ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-      }
-      txt.textContent = labelText;
-      gridG.appendChild(txt);
-    }
-    svg.appendChild(gridG);
-
-    // Lignes de rangées
+    // Lignes de rangées et zones de fermeture par poste
     rows.forEach((row, i) => {
       const y = HEADER_HEIGHT + i * ROW_HEIGHT;
       const isFirst = i === 0 || rows[i - 1].posteId !== row.posteId;
       const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
       rect.setAttribute('x', 0); rect.setAttribute('y', y);
-      rect.setAttribute('width', totalWidth); rect.setAttribute('height', ROW_HEIGHT);
+      rect.setAttribute('width', svgWidth); rect.setAttribute('height', ROW_HEIGHT);
       rect.setAttribute('fill', i % 2 === 0 ? 'rgba(30,41,59,0.4)' : 'rgba(15,23,42,0.3)');
       svg.appendChild(rect);
 
+      // Plages de fermeture du poste (avant openStart et après openEnd chaque jour)
+      const closedSegs = this._getClosedSegments(horizonMax, row.openStart, row.openEnd);
+      closedSegs.forEach(([cStart, cEnd]) => {
+        const cx = LABEL_WIDTH + cStart * timeScale;
+        const cw = (cEnd - cStart) * timeScale;
+        if (cw <= 0.5) return;
+        const closedRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        closedRect.setAttribute('class', 'gantt-closed-hours');
+        closedRect.setAttribute('x', cx);
+        closedRect.setAttribute('y', y);
+        closedRect.setAttribute('width', cw);
+        closedRect.setAttribute('height', ROW_HEIGHT);
+        closedRect.setAttribute('fill', 'url(#gantt-closed-pattern)');
+        closedRect.setAttribute('pointer-events', 'none');
+        svg.appendChild(closedRect);
+      });
+
       if (isFirst) {
         const sep = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-        sep.setAttribute('x1', 0); sep.setAttribute('x2', totalWidth);
+        sep.setAttribute('x1', 0); sep.setAttribute('x2', svgWidth);
         sep.setAttribute('y1', y); sep.setAttribute('y2', y);
         sep.setAttribute('stroke', 'rgba(248,166,64,0.2)'); sep.setAttribute('stroke-width', '1');
         svg.appendChild(sep);
@@ -161,24 +255,121 @@ class GanttRenderer {
       svg.appendChild(lbl);
     });
 
+    // Grille temporelle : horaires clés 06:00, 13:15, 21:15 chaque jour (ou pas réguliers si cycle court 24/7)
+    const gridG = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    if (hasOpeningHours) {
+      const keyMinutesSet = new Set([360, 795, 1275]); // 06:00, 13:15, 21:15
+      rows.forEach(r => {
+        if (r.openStart > 0 && r.openStart < 1440) keyMinutesSet.add(r.openStart);
+        if (r.openEnd > 0 && r.openEnd < 1440) keyMinutesSet.add(r.openEnd);
+      });
+      const sortedKeyMinutes = Array.from(keyMinutesSet).sort((a, b) => a - b);
+      const maxDay = Math.floor(horizonMax / 1440);
+      const isMultiDay = horizonMax > 1440;
+
+      // Séparateurs de changement de jour (00:00)
+      for (let day = 1; day <= maxDay; day++) {
+        const dayX = LABEL_WIDTH + day * 1440 * timeScale;
+        const dayLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        dayLine.setAttribute('x1', dayX); dayLine.setAttribute('x2', dayX);
+        dayLine.setAttribute('y1', HEADER_HEIGHT - 14); dayLine.setAttribute('y2', svgHeight);
+        dayLine.setAttribute('stroke', 'rgba(248, 166, 64, 0.25)');
+        dayLine.setAttribute('stroke-width', '1');
+        dayLine.setAttribute('stroke-dasharray', '4,4');
+        gridG.appendChild(dayLine);
+      }
+
+      const ticks = [];
+      for (let day = 0; day <= maxDay; day++) {
+        for (const m of sortedKeyMinutes) {
+          const t = day * 1440 + m;
+          if (t <= horizonMax) {
+            const hh = String(Math.floor(m / 60)).padStart(2, '0');
+            const mm = String(m % 60).padStart(2, '0');
+            const hhmm = `${hh}:${mm}`;
+            ticks.push({
+              t,
+              x: LABEL_WIDTH + t * timeScale,
+              day: day + 1,
+              hhmm,
+              text: isMultiDay ? `J${day + 1} ${hhmm}` : hhmm
+            });
+          }
+        }
+      }
+
+      // Déterminer si l'espacement horizontal nécessite un décalage sur 2 niveaux pour éviter tout chevauchement
+      let minDx = Infinity;
+      for (let i = 1; i < ticks.length; i++) {
+        minDx = Math.min(minDx, ticks[i].x - ticks[i - 1].x);
+      }
+      const staggerLabels = minDx < 52;
+
+      ticks.forEach((tick, idx) => {
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', tick.x); line.setAttribute('x2', tick.x);
+        line.setAttribute('y1', HEADER_HEIGHT); line.setAttribute('y2', svgHeight);
+        line.setAttribute('stroke', tick.hhmm === '06:00' ? 'rgba(56, 189, 248, 0.28)' : 'rgba(148, 163, 184, 0.22)');
+        line.setAttribute('stroke-width', '1');
+        if (tick.hhmm !== '06:00') {
+          line.setAttribute('stroke-dasharray', '3,3');
+        }
+        gridG.appendChild(line);
+
+        const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        const yPos = staggerLabels
+          ? (idx % 2 === 0 ? HEADER_HEIGHT - 17 : HEADER_HEIGHT - 5)
+          : HEADER_HEIGHT - 7;
+        txt.setAttribute('x', tick.x + 3);
+        txt.setAttribute('y', yPos);
+        txt.setAttribute('fill', tick.hhmm === '06:00' ? '#7dd3fc' : '#cbd5e1');
+        txt.setAttribute('font-size', staggerLabels ? '9.5' : '10');
+        txt.setAttribute('font-weight', tick.hhmm === '06:00' ? '600' : '500');
+        txt.setAttribute('font-family', 'Inter, sans-serif');
+        txt.textContent = tick.text;
+        gridG.appendChild(txt);
+      });
+    } else {
+      const step = this._niceStep(horizonMax);
+      for (let t = 0; t <= horizonMax; t += step) {
+        const x = LABEL_WIDTH + t * timeScale;
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', x); line.setAttribute('x2', x);
+        line.setAttribute('y1', HEADER_HEIGHT); line.setAttribute('y2', svgHeight);
+        line.setAttribute('stroke', 'rgba(148,163,184,0.12)'); line.setAttribute('stroke-width', '1');
+        gridG.appendChild(line);
+
+        const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        txt.setAttribute('x', x + 3); txt.setAttribute('y', HEADER_HEIGHT - 6);
+        txt.setAttribute('fill', 'rgba(148,163,184,0.7)'); txt.setAttribute('font-size', '10');
+        txt.setAttribute('font-family', 'Inter, sans-serif');
+        txt.textContent = `${t} min`;
+        gridG.appendChild(txt);
+      }
+    }
+    svg.appendChild(gridG);
+
     // Tâches
     this.tasks.forEach(task => {
       const rowIdx = rows.findIndex(r => r.posteId === task.posteId && r.slot === task.slotIdx);
       if (rowIdx < 0) return;
 
+      const row = rows[rowIdx];
+      const openStart = typeof task.openStart === 'number' ? task.openStart : row.openStart;
+      const openEnd = typeof task.openEnd === 'number' ? task.openEnd : row.openEnd;
+
       const y = HEADER_HEIGHT + rowIdx * ROW_HEIGHT + 4;
       const h = ROW_HEIGHT - 8;
-      const x = LABEL_WIDTH + task.start * timeScale;
-      const w = Math.max(MIN_DURATION_WIDTH, task.duree * timeScale);
+      const xStart = LABEL_WIDTH + task.start * timeScale;
 
       // Barre de déplacement (délai) si applicable
       if (task.delai > 0) {
         const delaiW = task.delai * timeScale;
-        const delaiX = x - delaiW;
+        const delaiX = xStart - delaiW;
         const delaiRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
         delaiRect.setAttribute('x', Math.max(LABEL_WIDTH, delaiX));
         delaiRect.setAttribute('y', y + h * 0.25);
-        delaiRect.setAttribute('width', Math.min(delaiW, x - LABEL_WIDTH));
+        delaiRect.setAttribute('width', Math.max(0, Math.min(delaiW, xStart - LABEL_WIDTH)));
         delaiRect.setAttribute('height', h * 0.5);
         delaiRect.setAttribute('rx', '3');
         delaiRect.setAttribute('fill', 'rgba(139,92,246,0.25)');
@@ -189,87 +380,103 @@ class GanttRenderer {
         svg.appendChild(delaiRect);
       }
 
-      // Barre de tâche
-      const barRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-      barRect.setAttribute('x', x); barRect.setAttribute('y', y);
-      barRect.setAttribute('width', w); barRect.setAttribute('height', h);
-      barRect.setAttribute('rx', '5');
-      barRect.setAttribute('fill', task.consistanceCouleur || '#3b82f6');
-      barRect.setAttribute('opacity', task.isPreload ? '0.45' : '0.85');
-      if (task.isPreload) {
-        barRect.setAttribute('stroke', 'rgba(255, 255, 255, 0.6)');
-        barRect.setAttribute('stroke-width', '1.5');
-        barRect.setAttribute('stroke-dasharray', '3,2');
+      // Découpage de la barre d'usinage sur les plages d'ouverture [openStart, openEnd]
+      let workSegments = this._getActiveSegments(task.start, task.end, openStart, openEnd);
+      if (workSegments.length === 0 && task.duree > 0) {
+        workSegments = [[task.start, task.start + task.duree]];
       }
-      barRect.style.cursor = 'pointer';
-      barRect.style.transition = 'opacity 0.15s';
 
-      // Texte dans la barre
-      const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      txt.setAttribute('x', x + Math.min(6, w / 2)); txt.setAttribute('y', y + h / 2 + 4);
-      txt.setAttribute('fill', '#fff'); txt.setAttribute('font-size', '10');
-      txt.setAttribute('font-family', 'Inter, sans-serif');
-      txt.setAttribute('pointer-events', 'none');
-      txt.textContent = w > 40 ? (task.essieuxNom.length > 10 ? task.essieuxNom.slice(0, 9) + '…' : task.essieuxNom) : '';
+      workSegments.forEach(([segStart, segEnd]) => {
+        const segX = LABEL_WIDTH + segStart * timeScale;
+        const segW = Math.max(MIN_DURATION_WIDTH, (segEnd - segStart) * timeScale);
 
-      // Tooltip
-      const tooltipData = task;
-      barRect.addEventListener('mouseenter', (e) => {
-        barRect.setAttribute('opacity', '1');
-        barRect.setAttribute('stroke', '#fff'); barRect.setAttribute('stroke-width', '2');
-        this._showTooltip(e, tooltipData);
-      });
-      barRect.addEventListener('mousemove', (e) => this._moveTooltip(e));
-      barRect.addEventListener('mouseleave', () => {
-        barRect.setAttribute('opacity', '0.85');
-        barRect.removeAttribute('stroke');
-        this._hideTooltip();
-      });
+        const barRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        barRect.setAttribute('x', segX); barRect.setAttribute('y', y);
+        barRect.setAttribute('width', segW); barRect.setAttribute('height', h);
+        barRect.setAttribute('rx', '5');
+        barRect.setAttribute('fill', task.consistanceCouleur || '#3b82f6');
+        barRect.setAttribute('opacity', task.isPreload ? '0.45' : '0.85');
+        if (task.isPreload) {
+          barRect.setAttribute('stroke', 'rgba(255, 255, 255, 0.6)');
+          barRect.setAttribute('stroke-width', '1.5');
+          barRect.setAttribute('stroke-dasharray', '3,2');
+        }
+        barRect.style.cursor = 'pointer';
+        barRect.style.transition = 'opacity 0.15s';
 
-      svg.appendChild(barRect);
-      svg.appendChild(txt);
+        const txt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        txt.setAttribute('x', segX + Math.min(6, segW / 2)); txt.setAttribute('y', y + h / 2 + 4);
+        txt.setAttribute('fill', '#fff'); txt.setAttribute('font-size', '10');
+        txt.setAttribute('font-family', 'Inter, sans-serif');
+        txt.setAttribute('pointer-events', 'none');
+        txt.textContent = segW > 40 ? (task.essieuxNom.length > 10 ? task.essieuxNom.slice(0, 9) + '…' : task.essieuxNom) : '';
 
-      // Barre de blocage machine (tampon aval saturé)
-      if (task.blocage > 0 && task.departure > task.end) {
-        const blockX = LABEL_WIDTH + task.end * timeScale;
-        const blockW = Math.max(MIN_DURATION_WIDTH, (task.departure - task.end) * timeScale);
-        const blockRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-        blockRect.setAttribute('class', 'gantt-task-blocking');
-        blockRect.setAttribute('x', blockX);
-        blockRect.setAttribute('y', y);
-        blockRect.setAttribute('width', blockW);
-        blockRect.setAttribute('height', h);
-        blockRect.setAttribute('rx', '4');
-        blockRect.setAttribute('fill', 'url(#gantt-blocking-pattern)');
-        blockRect.setAttribute('stroke', '#ef4444');
-        blockRect.setAttribute('stroke-width', '1.5');
-        blockRect.style.cursor = 'pointer';
-
-        blockRect.addEventListener('mouseenter', (e) => {
-          blockRect.setAttribute('stroke', '#ffffff');
-          blockRect.setAttribute('stroke-width', '2');
-          this._showTooltip(e, task);
+        const tooltipData = task;
+        barRect.addEventListener('mouseenter', (e) => {
+          barRect.setAttribute('opacity', '1');
+          barRect.setAttribute('stroke', '#fff'); barRect.setAttribute('stroke-width', '2');
+          this._showTooltip(e, tooltipData);
         });
-        blockRect.addEventListener('mousemove', (e) => this._moveTooltip(e));
-        blockRect.addEventListener('mouseleave', () => {
-          blockRect.setAttribute('stroke', '#ef4444');
-          blockRect.setAttribute('stroke-width', '1.5');
+        barRect.addEventListener('mousemove', (e) => this._moveTooltip(e));
+        barRect.addEventListener('mouseleave', () => {
+          barRect.setAttribute('opacity', task.isPreload ? '0.45' : '0.85');
+          if (!task.isPreload) barRect.removeAttribute('stroke');
           this._hideTooltip();
         });
 
-        svg.appendChild(blockRect);
+        svg.appendChild(barRect);
+        svg.appendChild(txt);
+      });
 
-        if (blockW > 25) {
-          const blockTxt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-          blockTxt.setAttribute('x', blockX + Math.min(6, blockW / 2 - 6));
-          blockTxt.setAttribute('y', y + h / 2 + 4);
-          blockTxt.setAttribute('fill', '#ffffff');
-          blockTxt.setAttribute('font-size', '10');
-          blockTxt.setAttribute('font-family', 'Inter, sans-serif');
-          blockTxt.setAttribute('pointer-events', 'none');
-          blockTxt.textContent = blockW > 55 ? `⛔ ${task.blocage}m` : '⛔';
-          svg.appendChild(blockTxt);
-        }
+      // Barre de blocage machine (tampon aval saturé) : UNIQUEMENT pendant les heures d'ouverture du poste !
+      if (task.blocage > 0 && task.departure > task.end) {
+        const blockSegments = Array.isArray(task.blocageSegments) && task.blocageSegments.length > 0
+          ? task.blocageSegments
+          : this._getActiveSegments(task.end, task.departure, openStart, openEnd);
+
+        blockSegments.forEach(([bStart, bEnd]) => {
+          const segMinutes = bEnd - bStart;
+          if (segMinutes <= 0) return;
+          const blockX = LABEL_WIDTH + bStart * timeScale;
+          const blockW = Math.max(MIN_DURATION_WIDTH, segMinutes * timeScale);
+          const blockRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+          blockRect.setAttribute('class', 'gantt-task-blocking');
+          blockRect.setAttribute('x', blockX);
+          blockRect.setAttribute('y', y);
+          blockRect.setAttribute('width', blockW);
+          blockRect.setAttribute('height', h);
+          blockRect.setAttribute('rx', '4');
+          blockRect.setAttribute('fill', 'url(#gantt-blocking-pattern)');
+          blockRect.setAttribute('stroke', '#ef4444');
+          blockRect.setAttribute('stroke-width', '1.5');
+          blockRect.style.cursor = 'pointer';
+
+          blockRect.addEventListener('mouseenter', (e) => {
+            blockRect.setAttribute('stroke', '#ffffff');
+            blockRect.setAttribute('stroke-width', '2');
+            this._showTooltip(e, task);
+          });
+          blockRect.addEventListener('mousemove', (e) => this._moveTooltip(e));
+          blockRect.addEventListener('mouseleave', () => {
+            blockRect.setAttribute('stroke', '#ef4444');
+            blockRect.setAttribute('stroke-width', '1.5');
+            this._hideTooltip();
+          });
+
+          svg.appendChild(blockRect);
+
+          if (blockW > 25) {
+            const blockTxt = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            blockTxt.setAttribute('x', blockX + Math.min(6, blockW / 2 - 6));
+            blockTxt.setAttribute('y', y + h / 2 + 4);
+            blockTxt.setAttribute('fill', '#ffffff');
+            blockTxt.setAttribute('font-size', '10');
+            blockTxt.setAttribute('font-family', 'Inter, sans-serif');
+            blockTxt.setAttribute('pointer-events', 'none');
+            blockTxt.textContent = blockW > 55 ? `⛔ ${segMinutes}m` : '⛔';
+            svg.appendChild(blockTxt);
+          }
+        });
       }
     });
 
@@ -283,10 +490,20 @@ class GanttRenderer {
     svg.appendChild(makeLine);
 
     const makeLabel = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-    makeLabel.setAttribute('x', makespanX - 4); makeLabel.setAttribute('y', HEADER_HEIGHT - 6);
+    makeLabel.setAttribute('x', Math.max(LABEL_WIDTH + 60, makespanX - 4));
+    makeLabel.setAttribute('y', 16);
     makeLabel.setAttribute('fill', '#f59e0b'); makeLabel.setAttribute('font-size', '11');
+    makeLabel.setAttribute('font-weight', '600');
     makeLabel.setAttribute('font-family', 'Inter, sans-serif'); makeLabel.setAttribute('text-anchor', 'end');
-    makeLabel.textContent = `Fin : ${this.makespan} min`;
+    if (hasOpeningHours) {
+      const mDay = Math.floor(this.makespan / 1440) + 1;
+      const mRem = this.makespan % 1440;
+      const mH = String(Math.floor(mRem / 60)).padStart(2, '0');
+      const mM = String(mRem % 60).padStart(2, '0');
+      makeLabel.textContent = `Fin : J${mDay} ${mH}:${mM} (${this.makespan} min)`;
+    } else {
+      makeLabel.textContent = `Fin : ${this.makespan} min`;
+    }
     svg.appendChild(makeLabel);
 
     const wrapper = document.createElement('div');
@@ -360,4 +577,9 @@ class GanttRenderer {
   }
 }
 
-window.GanttRenderer = GanttRenderer;
+if (typeof window !== 'undefined') {
+  window.GanttRenderer = GanttRenderer;
+}
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { GanttRenderer };
+}

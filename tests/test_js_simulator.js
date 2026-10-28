@@ -1,7 +1,14 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { Simulator, parseTimeToMinutes, addActiveMinutes, getActiveOpeningMinutes } = require('../js/simulator.js');
+const {
+  Simulator,
+  parseTimeToMinutes,
+  addActiveMinutes,
+  getActiveOpeningMinutes,
+  getActiveMinutesBetween,
+  getActiveIntervalsBetween
+} = require('../js/simulator.js');
 const { Optimizer } = require('../js/optimizer.js');
 const { defaultConfig, ConfigManager } = require('../js/config.js');
 const { IdealMixOptimizer } = require('../js/idealmix.js');
@@ -211,5 +218,62 @@ for (const [hDays, expTotal, expQ1, expQ2, expCap] of expectedHorizons) {
   assert.strictEqual(r.postesLoad.p3.percent, 100.0);
 }
 console.log('test_idealmix_all_horizons PASSED !');
+
+console.log('--- TEST 8: test_blocking_excludes_closed_night_hours ---');
+// Blocage de J1 15:00 (900) à J2 07:00 (1860) sur un poste ouvert de 06:00 (360) à 21:15 (1275)
+// Doit compter (21:15 - 15:00) + (07:00 - 06:00) = 375 + 60 = 435 min (et non 960 min)
+assert.strictEqual(getActiveMinutesBetween(900, 1860, 360, 1275), 435);
+assert.deepStrictEqual(getActiveIntervalsBetween(900, 1860, 360, 1275), [[900, 1275], [1800, 1860]]);
+
+const postesNight = [
+  { id: "p1", nom: "Démontage", emplacements: 1, capaciteTampon: 0, openStart: "06:00", openEnd: "21:15" },
+  { id: "p2", nom: "Remontage", emplacements: 1, capaciteTampon: 0, openStart: "06:00", openEnd: "13:15" }
+];
+const consistancesNight = [
+  {
+    id: "c_long_p2",
+    nom: "LongP2",
+    operations: [
+      { id: "o1", posteId: "p1", nom: "Op1", duree: 15, delai: 0 },
+      { id: "o2", posteId: "p2", nom: "Op2", duree: 480, delai: 0 }
+    ]
+  },
+  {
+    id: "c_blocked",
+    nom: "BlockedAxle",
+    operations: [
+      { id: "o3", posteId: "p1", nom: "Op1", duree: 60, delai: 0 },
+      { id: "o4", posteId: "p2", nom: "Op2", duree: 30, delai: 0 }
+    ]
+  }
+];
+const essieuxNight = [
+  { id: "e1", nom: "E1", consistanceId: "c_long_p2", arrivalTime: 360 },
+  { id: "e2", nom: "E2", consistanceId: "c_blocked", arrivalTime: 840 }
+];
+const resNight = sim.simulate(essieuxNight, postesNight, consistancesNight);
+const taskNightE2P1 = resNight.tasks.find(t => t.essieuxId === "e2" && t.posteId === "p1");
+assert(taskNightE2P1, "taskNightE2P1 must exist");
+assert.strictEqual(taskNightE2P1.start, 840);
+assert.strictEqual(taskNightE2P1.end, 900);
+assert.strictEqual(taskNightE2P1.departure, 1860);
+assert.strictEqual(taskNightE2P1.blocage, 435);
+assert.deepStrictEqual(taskNightE2P1.blocageSegments, [[900, 1275], [1800, 1860]]);
+assert.strictEqual(resNight.stats.totalBlocage, 435);
+assert.strictEqual(resNight.stats.occupationByPoste.p1.dureeBlocage, 435);
+console.log('test_blocking_excludes_closed_night_hours PASSED !');
+
+console.log('--- TEST 9: GanttRenderer segment helpers ---');
+const { GanttRenderer } = require('../js/gantt.js');
+const ganttProto = GanttRenderer.prototype;
+assert.deepStrictEqual(
+  ganttProto._getActiveSegments(900, 1860, 360, 1275),
+  [[900, 1275], [1800, 1860]]
+);
+assert.deepStrictEqual(
+  ganttProto._getClosedSegments(1440, 360, 795),
+  [[0, 360], [795, 1440]]
+);
+console.log('GanttRenderer segment helpers PASSED !');
 
 console.log('ALL JS TESTS PASSED SUCCESSFULLY !');
