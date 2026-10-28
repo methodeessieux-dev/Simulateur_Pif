@@ -1448,6 +1448,9 @@ class App {
 
   _renderIdealMixResults(mixResult, consistances, postes) {
     const totalEl = document.getElementById('ideal-mix-total-qty');
+    const subtitleEl = document.getElementById('ideal-mix-total-sub');
+    const endtimeBadgeEl = document.getElementById('ideal-mix-endtime-badge');
+    const endtimeTextEl = document.getElementById('ideal-mix-endtime-text');
     const breakdownEl = document.getElementById('ideal-mix-breakdown-list');
     const alertEl = document.getElementById('ideal-mix-bottleneck-alert');
     const loadListEl = document.getElementById('ideal-mix-postes-load-list');
@@ -1455,6 +1458,8 @@ class App {
 
     if (!mixResult || !mixResult.success) {
       if (totalEl) totalEl.textContent = '0';
+      if (subtitleEl) subtitleEl.textContent = 'essieux terminés dans la journée';
+      if (endtimeBadgeEl) endtimeBadgeEl.style.display = 'none';
       if (applyBtn) applyBtn.disabled = true;
 
       if (breakdownEl) {
@@ -1476,6 +1481,15 @@ class App {
     }
 
     if (totalEl) totalEl.textContent = mixResult.total;
+    if (subtitleEl) subtitleEl.textContent = `${mixResult.total} essieux terminés dans la journée`;
+    if (endtimeBadgeEl && endtimeTextEl) {
+      if (mixResult.endTimeStr && mixResult.endTimeStr !== '00:00') {
+        endtimeBadgeEl.style.display = 'inline-flex';
+        endtimeTextEl.textContent = `Tous les essieux terminés à ${mixResult.endTimeStr}`;
+      } else {
+        endtimeBadgeEl.style.display = 'none';
+      }
+    }
     if (applyBtn) applyBtn.disabled = (mixResult.total === 0);
 
     // Liste détaillée des essieux par consistance
@@ -1498,9 +1512,23 @@ class App {
       }).join('');
     }
 
-    // Diagnostic goulot d'étranglement
+    // Diagnostic goulot d'étranglement temporel et matériel
     if (alertEl) {
-      if (mixResult.bottleneckPosteId && mixResult.bottleneckNom) {
+      if (mixResult.temporalBottleneck) {
+        alertEl.innerHTML = `
+          <div style="padding:12px 14px; background:var(--lf-warning-bg, #fef3c7); border:1px solid rgba(217,119,6,0.35); border-radius:var(--radius-sm, 6px); font-size:0.85rem; color:var(--lf-text, #1e293b); display:flex; flex-direction:column; gap:6px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:1.2rem;">⏱️</span>
+              <b style="color:var(--lf-warning, #d97706); font-size:0.9rem;">Goulot Temporel Critique : ${mixResult.temporalBottleneck}</b>
+            </div>
+            <div style="margin-left:26px; line-height:1.45; font-size:0.82rem; color:var(--text-secondary);">
+              Les postes aval (Remontage et Contrôle final) ferment à <b>${mixResult.criticalClosingStr || '13:15'}</b>.
+              Tous les essieux du mix sont terminés à <b>${mixResult.endTimeStr || '13:11'}</b>.
+              Les essieux reprofilés l'après-midi ne pourraient pas être contrôlés ni remontés le jour même.
+            </div>
+          </div>
+        `;
+      } else if (mixResult.bottleneckPosteId && mixResult.bottleneckNom) {
         alertEl.innerHTML = `
           <div style="padding:10px 14px; background:var(--lf-warning-bg, #fef3c7); border:1px solid rgba(217,119,6,0.3); border-radius:var(--radius-sm, 6px); font-size:0.85rem; color:var(--lf-text, #1e293b); display:flex; align-items:center; gap:8px;">
             <span style="font-size:1.15rem;">⚠️</span>

@@ -250,7 +250,7 @@ class Simulator:
                     "consistanceCouleur": consistance.get("couleur", "#888"),
                     "posteId": op["posteId"],
                     "posteNom": poste["nom"],
-                    "operationNom": op["nom"],
+                    "operationNom": op.get("nom", poste["nom"]),
                     "slotIdx": slot_idx,
                     "start": start_time,
                     "end": end_time,
