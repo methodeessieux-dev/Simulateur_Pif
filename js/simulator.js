@@ -70,6 +70,21 @@ function addActiveMinutes(tStart, duration, openStart, openEnd) {
   return t;
 }
 
+function getActiveOpeningMinutes(makespan, openStartStr, openEndStr) {
+  if (makespan <= 0) return 0;
+  let openStart = parseTimeToMinutes(openStartStr || '00:00');
+  let openEnd = parseTimeToMinutes(openEndStr || '23:59');
+  if (openEnd <= openStart) {
+    openStart = 0;
+    openEnd = 1440;
+  }
+  const dailyOpen = openEnd - openStart;
+  const fullDays = Math.floor(makespan / 1440);
+  const rem = makespan % 1440;
+  const partialOpen = Math.max(0, Math.min(rem, openEnd) - openStart);
+  return fullDays * dailyOpen + partialOpen;
+}
+
 class Simulator {
   /**
    * Détermine l'heure au plus tôt (>= earliestArr) à laquelle le poste peut accueillir
@@ -314,7 +329,9 @@ class Simulator {
       const posteTasks = tasks.filter(t => t.posteId === p.id);
       const totalWork = posteTasks.reduce((s, t) => s + t.duree, 0);
       const totalBlocage = posteTasks.reduce((s, t) => s + (t.blocage || 0), 0);
-      const capacity = Math.max(1, parseInt(p.emplacements || 1, 10)) * makespan;
+      const emplacements = Math.max(1, parseInt(p.emplacements || 1, 10));
+      const activeMins = getActiveOpeningMinutes(makespan, p.openStart, p.openEnd);
+      const capacity = emplacements * activeMins;
       const taux = capacity > 0 ? Math.round((totalWork / capacity) * 100) : 0;
       const tauxBlocage = capacity > 0 ? Math.round((totalBlocage / capacity) * 100) : 0;
       occupationByPoste[p.id] = {
@@ -322,7 +339,8 @@ class Simulator {
         taux,
         dureeUsinage: totalWork,
         dureeBlocage: totalBlocage,
-        tauxBlocage: tauxBlocage
+        tauxBlocage: tauxBlocage,
+        capaciteMinutes: capacity
       };
     });
 
@@ -361,7 +379,8 @@ class Simulator {
 
 if (typeof window !== 'undefined') {
   window.simulator = new Simulator();
+  window.getActiveOpeningMinutes = getActiveOpeningMinutes;
 }
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { Simulator, parseTimeToMinutes, addActiveMinutes };
+  module.exports = { Simulator, parseTimeToMinutes, addActiveMinutes, getActiveOpeningMinutes };
 }

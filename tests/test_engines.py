@@ -2,7 +2,7 @@
 tests/test_engines.py — Tests unitaires des moteurs Python (Simulator, Optimizer, SteadyStatePlanner)
 """
 
-from backend.simulator import simulator, parse_time_to_minutes, add_active_minutes
+from backend.simulator import simulator, parse_time_to_minutes, add_active_minutes, get_active_opening_minutes
 from backend.optimizer import optimizer
 from backend.steadystate import steady_state_planner
 
@@ -39,6 +39,47 @@ def test_time_helpers():
     assert parse_time_to_minutes("23:59") == 1440
     # Début à 0, fenêtre 06:00 (360) - 13:15 (795), durée 15 min -> fin à 375
     assert add_active_minutes(0, 15, 360, 795) == 375
+
+    # Test get_active_opening_minutes
+    # Poste 24/7 sur 1440 min -> 1440 min d'ouverture
+    assert get_active_opening_minutes(1440, "00:00", "23:59") == 1440
+    # Poste 06:00-13:15 (435 min/jour) :
+    # à t=360 (début d'ouverture jour 1) -> 0 min
+    assert get_active_opening_minutes(360, "06:00", "13:15") == 0
+    # à t=400 (40 min après ouverture) -> 40 min
+    assert get_active_opening_minutes(400, "06:00", "13:15") == 40
+    # à t=795 (fin d'ouverture jour 1) -> 435 min
+    assert get_active_opening_minutes(795, "06:00", "13:15") == 435
+    # à t=1440 (fin jour 1, poste fermé l'après-midi) -> 435 min (pas 1440 !)
+    assert get_active_opening_minutes(1440, "06:00", "13:15") == 435
+    # sur 5 jours complets (7200 min) -> 5 * 435 = 2175 min
+    assert get_active_opening_minutes(5 * 1440, "06:00", "13:15") == 2175
+
+
+def test_simulator_stats_use_opening_hours_capacity():
+    """Vérifie que le taux de charge est calculé sur la plage d'ouverture et non 24H/24."""
+    postes = [
+        {"id": "p_remontage", "nom": "Remontage", "emplacements": 1, "openStart": "06:00", "openEnd": "13:15"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "IS1",
+            "operations": [
+                {"id": "op1", "posteId": "p_remontage", "nom": "Remontage", "duree": 435, "delai": 0},
+            ],
+        }
+    ]
+    essieux = [{"id": "e1", "nom": "E1", "consistanceId": "c1"}]
+    res = simulator.simulate(essieux, postes, consistances)
+    # E1 commence à 360 (06:00) et termine à 795 (13:15) -> makespan = 795 min
+    assert res["makespan"] == 795
+    # Sur [0, 795], l'ouverture réelle est 795 - 360 = 435 min
+    # Travail = 435 min -> capacité = 435 min -> taux = 100% (et non 435/795 = 55% !)
+    stats_p = res["stats"]["occupationByPoste"]["p_remontage"]
+    assert stats_p["dureeUsinage"] == 435
+    assert stats_p["capaciteMinutes"] == 435
+    assert stats_p["taux"] == 100
 
 
 def test_simulator_with_preloads():

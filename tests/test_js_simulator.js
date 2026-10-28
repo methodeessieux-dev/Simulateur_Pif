@@ -1,5 +1,5 @@
 const assert = require('assert');
-const { Simulator, parseTimeToMinutes, addActiveMinutes } = require('../js/simulator.js');
+const { Simulator, parseTimeToMinutes, addActiveMinutes, getActiveOpeningMinutes } = require('../js/simulator.js');
 const { Optimizer } = require('../js/optimizer.js');
 const { defaultConfig, ConfigManager } = require('../js/config.js');
 
@@ -151,4 +151,33 @@ const resOptNeh = opt.optimize("neh", essieuxOpt, postesOpt, consistancesOpt);
 assert(resOptNeh.makespan <= 120, `NEH makespan: ${resOptNeh.makespan}`);
 
 console.log('test_optimizer_avoids_blocking PASSED !');
+
+console.log('--- TEST 6: test_opening_hours_capacity ---');
+assert.strictEqual(getActiveOpeningMinutes(1440, "00:00", "23:59"), 1440);
+assert.strictEqual(getActiveOpeningMinutes(360, "06:00", "13:15"), 0);
+assert.strictEqual(getActiveOpeningMinutes(400, "06:00", "13:15"), 40);
+assert.strictEqual(getActiveOpeningMinutes(795, "06:00", "13:15"), 435);
+assert.strictEqual(getActiveOpeningMinutes(1440, "06:00", "13:15"), 435);
+assert.strictEqual(getActiveOpeningMinutes(5 * 1440, "06:00", "13:15"), 2175);
+
+const postesOpen = [
+  { id: "p_remontage", nom: "Remontage", emplacements: 1, openStart: "06:00", openEnd: "13:15" }
+];
+const consistancesOpen = [
+  {
+    id: "c1",
+    nom: "IS1",
+    operations: [
+      { id: "op1", posteId: "p_remontage", nom: "Remontage", duree: 435, delai: 0 }
+    ]
+  }
+];
+const essieuxOpen = [{ id: "e1", nom: "E1", consistanceId: "c1" }];
+const resOpen = sim.simulate(essieuxOpen, postesOpen, consistancesOpen);
+assert.strictEqual(resOpen.makespan, 795);
+assert.strictEqual(resOpen.stats.occupationByPoste.p_remontage.dureeUsinage, 435);
+assert.strictEqual(resOpen.stats.occupationByPoste.p_remontage.capaciteMinutes, 435);
+assert.strictEqual(resOpen.stats.occupationByPoste.p_remontage.taux, 100);
+console.log('test_opening_hours_capacity PASSED !');
+
 console.log('ALL JS TESTS PASSED SUCCESSFULLY !');

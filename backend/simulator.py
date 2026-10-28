@@ -60,6 +60,25 @@ def add_active_minutes(t_start: int, duration: int, open_start: int, open_end: i
     return t
 
 
+def get_active_opening_minutes(makespan: int, open_start_str: str | None = None, open_end_str: str | None = None) -> int:
+    """
+    Calcule les minutes réelles de disponibilité/ouverture d'un poste comprises dans la période [0, makespan].
+    Exclut les heures de fermeture et les nuits (hors plage d'ouverture).
+    """
+    if makespan <= 0:
+        return 0
+    open_start = parse_time_to_minutes(open_start_str or "00:00")
+    open_end = parse_time_to_minutes(open_end_str or "23:59")
+    if open_end <= open_start:
+        open_start = 0
+        open_end = 1440
+    daily_open = open_end - open_start
+    full_days = makespan // 1440
+    rem = makespan % 1440
+    partial_open = max(0, min(rem, open_end) - open_start)
+    return full_days * daily_open + partial_open
+
+
 class Simulator:
     """Moteur de simulation d'atelier d'essieux."""
 
@@ -284,7 +303,9 @@ class Simulator:
             poste_tasks = [t for t in tasks if t["posteId"] == p["id"]]
             total_work = sum(t["duree"] for t in poste_tasks)
             total_blocage = sum(t.get("blocage", 0) for t in poste_tasks)
-            capacity = int(p.get("emplacements", 1)) * makespan
+            emplacements = max(1, int(p.get("emplacements", 1) or 1))
+            active_mins = get_active_opening_minutes(makespan, p.get("openStart"), p.get("openEnd"))
+            capacity = emplacements * active_mins
             taux = int(round((total_work / capacity) * 100)) if capacity > 0 else 0
             taux_blocage = int(round((total_blocage / capacity) * 100)) if capacity > 0 else 0
             occupation_by_poste[p["id"]] = {
@@ -293,6 +314,7 @@ class Simulator:
                 "dureeUsinage": total_work,
                 "dureeBlocage": total_blocage,
                 "tauxBlocage": taux_blocage,
+                "capaciteMinutes": capacity,
             }
 
         wait_by_essieu = {}
