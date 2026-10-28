@@ -37,6 +37,33 @@ class Optimizer:
 
     def neh(self, essieux: list, postes: list, consistances: list, preloads: dict | None = None) -> dict:
         preloads = preloads or {}
+        if not essieux:
+            return {"sequence": [], "makespan": 0, "iterations": 0}
+
+        init_seq = list(essieux)
+        init_makespan = self.evaluate(init_seq, postes, consistances, preloads)
+
+        # Pour les grands échantillons (> 30 essieux), évaluer les ordonnancements structurels
+        # optimaux sans explosion combinatoire O(N^3), tout en garantissant de ne jamais dégrader l'entrée
+        if len(essieux) > 30:
+            asc_seq = sorted(
+                essieux,
+                key=lambda e: self._total_duree(e.get("consistanceId"), consistances),
+            )
+            desc_seq = list(reversed(asc_seq))
+            best_seq = init_seq
+            best_ms = init_makespan
+            for cand in (asc_seq, desc_seq):
+                ms = self.evaluate(cand, postes, consistances, preloads)
+                if ms < best_ms:
+                    best_ms = ms
+                    best_seq = cand
+            return {
+                "sequence": best_seq,
+                "makespan": best_ms,
+                "iterations": 3,
+            }
+
         sorted_essieux = sorted(
             essieux,
             key=lambda e: self._total_duree(e.get("consistanceId"), consistances),
@@ -51,6 +78,12 @@ class Optimizer:
             best_pos = 0
 
             for pos in range(len(sequence) + 1):
+                if (
+                    pos > 0
+                    and sequence[pos - 1].get("consistanceId") == essieu.get("consistanceId")
+                    and (sequence[pos - 1].get("arrivalTime") or 0) == (essieu.get("arrivalTime") or 0)
+                ):
+                    continue
                 candidate = sequence[:pos] + [essieu] + sequence[pos:]
                 m = self.evaluate(candidate, postes, consistances, preloads)
                 if m < best_makespan:
@@ -60,6 +93,12 @@ class Optimizer:
             sequence.insert(best_pos, essieu)
 
         makespan = self.evaluate(sequence, postes, consistances, preloads)
+        if init_makespan <= makespan:
+            return {
+                "sequence": init_seq,
+                "makespan": init_makespan,
+                "iterations": len(sorted_essieux),
+            }
         return {
             "sequence": sequence,
             "makespan": makespan,

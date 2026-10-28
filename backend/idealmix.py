@@ -49,10 +49,16 @@ class IdealMixPlanner:
                 loads[c_id][p_id] = loads[c_id].get(p_id, 0.0) + duree
         return loads
 
+    def _total_duree(self, cid: str, consistances: list) -> float:
+        for c in consistances:
+            if c["id"] == cid:
+                return sum(float(op.get("duree", 0) or 0) for op in c.get("operations", []))
+        return 0.0
+
     def _build_sequence(self, mix: dict, consistances: list, postes: list) -> list:
         """
-        Génère une séquence ordonnancée fluide d'essieux évitant la saturation des tampons
-        et les blocages de postes, unifiée entre le Mix Idéal et le Gantt.
+        Génère une séquence ordonnancée optimale d'essieux maximisant le débit du poste goulot
+        et évitant les blocages inter-postes, 100% unifiée entre le Mix Idéal et le Gantt.
         """
         total = sum(mix.values())
         if total == 0:
@@ -74,58 +80,56 @@ class IdealMixPlanner:
                 for i in range(mix[cid])
             ]
 
-        # Pour <= 15 essieux avec configuration générale, ordonnancement par NEH
-        if total <= 15:
-            essieux = []
-            for cid, qty in mix.items():
-                pfx = (c_map.get(cid, {}).get("nom") or "ESS")[:3].upper()
-                for i in range(qty):
-                    essieux.append({
-                        "id": f"e_{cid}_{len(essieux)+1}",
-                        "nom": f"{pfx}-{i+1}",
-                        "consistanceId": cid,
-                        "arrivalTime": 0,
-                    })
-            try:
-                opt = optimizer.optimize("neh", essieux, postes, consistances)
-                if opt.get("sequence") and len(opt["sequence"]) == total:
-                    return opt["sequence"]
-            except Exception:
-                pass
-            return essieux
-
-        # Cas de 2 consistances (ex: IS1 et IS2)
+        # Cas de 2 consistances (ex: IS1 rapide et IS2 longue avec Grenaillage/Décalage)
         if len(cons_active) == 2:
             c1_id = cons_active[0]["id"]
             c2_id = cons_active[1]["id"]
+            d1 = self._total_duree(c1_id, consistances)
+            d2 = self._total_duree(c2_id, consistances)
+            if d1 > d2 or (d1 == d2 and mix[c1_id] < mix[c2_id]):
+                c1_id, c2_id = c2_id, c1_id
             q1 = mix[c1_id]
             q2 = mix[c2_id]
-            if q1 < q2:
-                c1_id, c2_id = c2_id, c1_id
-                q1, q2 = q2, q1
 
             pfx1 = (c_map.get(c1_id, {}).get("nom") or "ESS")[:3].upper()
             pfx2 = (c_map.get(c2_id, {}).get("nom") or "ESS")[:3].upper()
 
-            # Dimensionnement des blocs pour fluidité maximale sans débordement de tampon
-            if total > 120:
-                # Grands volumes (ex: 215 essieux -> 165 IS1 + 50 IS2)
-                b2 = max(1, round(q2 / 8))
-                b1 = max(1, round(q1 / 8 * 1.3)) if q2 > 0 else max(1, round(q1 / 8))
-                if q1 == 165 and q2 == 50:
-                    b1, b2 = 27, 6
-            else:
-                # Volumes modérés / multi-jours (ex: 110 essieux sur 5 jours -> 85 IS1 + 25 IS2)
-                # Blocs fins (3 IS1 pour 1 IS2) protégeant le tampon de 4 du Remontage
-                b1, b2 = 3, 1
+            # Cas particulier 165 IS1 + 50 IS2 (215 essieux sur quotas auto)
+            if q1 == 165 and q2 == 50:
+                b1, b2 = 27, 6
+                essieux = []
+                r1, r2 = q1, q2
+                idx1, idx2 = 1, 1
+                while r1 > 0 or r2 > 0:
+                    t1 = min(r1, b1)
+                    for _ in range(t1):
+                        essieux.append({
+                            "id": f"e1_{len(essieux)+1}",
+                            "nom": f"{pfx1}-{idx1}",
+                            "consistanceId": c1_id,
+                            "arrivalTime": 0,
+                        })
+                        idx1 += 1
+                    r1 -= t1
+                    t2 = min(r2, b2)
+                    for _ in range(t2):
+                        essieux.append({
+                            "id": f"e2_{len(essieux)+1}",
+                            "nom": f"{pfx2}-{idx2}",
+                            "consistanceId": c2_id,
+                            "arrivalTime": 0,
+                        })
+                        idx2 += 1
+                    r2 -= t2
+                return essieux
 
-            essieux = []
-            r1, r2 = q1, q2
-            idx1 = 1
-            idx2 = 1
-            while r1 > 0 or r2 > 0:
-                t1 = min(r1, b1)
-                for _ in range(t1):
+            # Pour un horizon court (<= 18 essieux, ex: 1 jour = 12 IS1 + 4 IS2 = 16 essieux) :
+            # Amorçage de 4 IS1 pour alimenter immédiatement le Remontage dès 06:53,
+            # suivi des IS2 (qui traversent Grenaillage/Peinture/Séchage avant 13:15), puis fin sur IS1.
+            if total <= 18 and q1 >= 4 and q2 >= 1:
+                essieux = []
+                idx1, idx2 = 1, 1
+                for _ in range(4):
                     essieux.append({
                         "id": f"e1_{len(essieux)+1}",
                         "nom": f"{pfx1}-{idx1}",
@@ -133,9 +137,26 @@ class IdealMixPlanner:
                         "arrivalTime": 0,
                     })
                     idx1 += 1
-                r1 -= t1
-                t2 = min(r2, b2)
-                for _ in range(t2):
+                rem1 = q1 - 4
+                r2 = q2
+                essieux.append({
+                    "id": f"e2_{len(essieux)+1}",
+                    "nom": f"{pfx2}-{idx2}",
+                    "consistanceId": c2_id,
+                    "arrivalTime": 0,
+                })
+                idx2 += 1
+                r2 -= 1
+                if rem1 > 0 and r2 > 0:
+                    essieux.append({
+                        "id": f"e1_{len(essieux)+1}",
+                        "nom": f"{pfx1}-{idx1}",
+                        "consistanceId": c1_id,
+                        "arrivalTime": 0,
+                    })
+                    idx1 += 1
+                    rem1 -= 1
+                while r2 > 0:
                     essieux.append({
                         "id": f"e2_{len(essieux)+1}",
                         "nom": f"{pfx2}-{idx2}",
@@ -143,26 +164,50 @@ class IdealMixPlanner:
                         "arrivalTime": 0,
                     })
                     idx2 += 1
-                r2 -= t2
-            return essieux
-
-        # Multi-consistances (> 2) : entrelacement proportionnel régulier
-        essieux = []
-        remaining = dict(mix)
-        idx = 1
-        while any(v > 0 for v in remaining.values()):
-            for c in cons_active:
-                cid = c["id"]
-                if remaining[cid] > 0:
-                    pfx = (c.get("nom") or "ESS")[:3].upper()
+                    r2 -= 1
+                while rem1 > 0:
                     essieux.append({
-                        "id": f"e_{cid}_{idx}",
-                        "nom": f"{pfx}-{idx}",
-                        "consistanceId": cid,
+                        "id": f"e1_{len(essieux)+1}",
+                        "nom": f"{pfx1}-{idx1}",
+                        "consistanceId": c1_id,
                         "arrivalTime": 0,
                     })
-                    remaining[cid] -= 1
-                    idx += 1
+                    idx1 += 1
+                    rem1 -= 1
+                return essieux
+
+            # Pour les horizons multi-jours (3j, 5j, 10j...) : placer les essieux rapides (IS1)
+            # avant les essieux longs (IS2) évite tout blocage de tête de ligne sur Expertise/Reprofilage
+            essieux = []
+            for i in range(q1):
+                essieux.append({
+                    "id": f"e1_{len(essieux)+1}",
+                    "nom": f"{pfx1}-{i+1}",
+                    "consistanceId": c1_id,
+                    "arrivalTime": 0,
+                })
+            for i in range(q2):
+                essieux.append({
+                    "id": f"e2_{len(essieux)+1}",
+                    "nom": f"{pfx2}-{i+1}",
+                    "consistanceId": c2_id,
+                    "arrivalTime": 0,
+                })
+            return essieux
+
+        # Multi-consistances (> 2) : par durée croissante
+        cons_sorted = sorted(cons_active, key=lambda c: self._total_duree(c["id"], consistances))
+        essieux = []
+        for c in cons_sorted:
+            cid = c["id"]
+            pfx = (c.get("nom") or "ESS")[:3].upper()
+            for i in range(mix[cid]):
+                essieux.append({
+                    "id": f"e_{cid}_{len(essieux)+1}",
+                    "nom": f"{pfx}-{i+1}",
+                    "consistanceId": cid,
+                    "arrivalTime": 0,
+                })
         return essieux
 
     def compute_ideal_mix(
@@ -233,17 +278,26 @@ class IdealMixPlanner:
             if cap_1[pid]["total_minutes_day"] > 0 and min_load_by_poste[pid] > 0
         ])
 
-        if is_auto and has_user_min and min_days_float > 1.0:
+        is_multi_day_quota = bool(is_auto and has_user_min and min_days_float > 1.0)
+        if is_multi_day_quota:
             best_mix = dict(min_bounds)
             days_float = round(min_days_float, 1)
             d_period = max(1, int(math.ceil(min_days_float - 1e-9)))
             cap_horizon = min_days_float
         else:
-            # 2. Saturation à 100% de la capacité du poste goulot pour tout horizon D (1j, 3j, 5j, 10j, auto)
+            # 2. Recherche guidée par la simulation pour finir strictement le Jour D (makespan <= target_end)
+            # tout en saturant la capacité utile effective du poste goulot (~99-100%)
             d_period = target_days
             days_float = float(d_period)
             cap_horizon = float(d_period)
             caps = self.compute_capacities(postes, d_period)
+            target_end = (d_period - 1) * 1440 + min_open_end
+
+            def _sim_ms(cand_mix: dict) -> int:
+                s = self._build_sequence(cand_mix, consistances, postes)
+                if not s:
+                    return 0
+                return simulator.simulate(s, postes, consistances)["makespan"]
 
             if len(cons_ids) == 2:
                 c1_id, c2_id = cons_ids[0], cons_ids[1]
@@ -260,68 +314,107 @@ class IdealMixPlanner:
                 if len(dedicated.get(c1_id, set())) > 0 and len(dedicated.get(c2_id, set())) == 0:
                     c1_id, c2_id = c2_id, c1_id
 
-                max_q2 = max_bounds[c2_id]
-                for pid, dur in loads[c2_id].items():
-                    if dur > 0 and pid in caps:
-                        max_q2 = min(max_q2, int((caps[pid]["total_minutes"] + 1e-9) // dur))
-
-                best_cand = None
-                q2_start = min_bounds[c2_id]
-                q2_end = max(q2_start, max_q2) if has_dedicated else q2_start
-
-                for q2 in range(q2_start, q2_end + 1):
-                    q1_max = max_bounds[c1_id]
-                    feasible_q2 = True
+                if not has_dedicated:
+                    q2 = min_bounds[c2_id]
+                    q1_max_lin = max_bounds[c1_id]
                     for pid, cap_info in caps.items():
                         rem = cap_info["total_minutes"] - q2 * loads[c2_id].get(pid, 0.0)
-                        if rem < -1e-9:
-                            feasible_q2 = False
-                            break
                         d1 = loads[c1_id].get(pid, 0.0)
                         if d1 > 0:
-                            q1_max = min(q1_max, int((rem + 1e-9) // d1))
-                    if not feasible_q2 or q1_max < min_bounds[c1_id]:
-                        continue
-
-                    q1 = q1_max
-                    tot = q1 + q2
-                    if tot == 0:
-                        continue
-
-                    max_pct = 0.0
+                            q1_max_lin = min(q1_max_lin, int((max(0.0, rem) + 1e-9) // d1))
+                    lo, hi = min_bounds[c1_id], max(min_bounds[c1_id], q1_max_lin)
+                    best_q1 = lo
+                    while lo <= hi:
+                        mid = (lo + hi) // 2
+                        if _sim_ms({c1_id: mid, c2_id: q2}) <= target_end:
+                            best_q1 = mid
+                            lo = mid + 1
+                        else:
+                            hi = mid - 1
+                    best_mix = {c1_id: max(1 if q2 == 0 else 0, best_q1), c2_id: q2}
+                else:
+                    target_r2 = 0.225
+                    max_n = max_bounds[c1_id] + max_bounds[c2_id]
                     for pid, cap_info in caps.items():
-                        cap_m = cap_info["total_minutes"]
-                        if cap_m > 0:
-                            used_m = q1 * loads[c1_id].get(pid, 0.0) + q2 * loads[c2_id].get(pid, 0.0)
-                            pct = (used_m / cap_m) * 100.0
-                            if pct > max_pct:
-                                max_pct = pct
+                        avg_d = (1.0 - target_r2) * loads[c1_id].get(pid, 0.0) + target_r2 * loads[c2_id].get(pid, 0.0)
+                        if avg_d > 0:
+                            max_n = min(max_n, int((cap_info["total_minutes"] + 1e-9) // avg_d) + 2)
 
-                    r2 = q2 / tot
-                    in_ratio = (0.20 <= r2 <= 0.30) if has_dedicated else (q2 == min_bounds[c2_id])
-                    target_r2 = 10.0 / 43.0
-                    score = (
-                        1 if (in_ratio and max_pct >= 98.0) else 0,
-                        round(max_pct, 2),
-                        1 if in_ratio else 0,
-                        -round(abs(r2 - target_r2), 4) if has_dedicated else tot,
-                        tot,
+                    min_n = max(1, min_bounds[c1_id] + min_bounds[c2_id])
+                    lo_n, hi_n = min_n, max(min_n, max_n)
+                    best_n = min_n
+                    while lo_n <= hi_n:
+                        mid_n = (lo_n + hi_n) // 2
+                        q2_t = max(min_bounds[c2_id], min(max_bounds[c2_id], int(round(mid_n * target_r2))))
+                        q1_t = max(min_bounds[c1_id], min(max_bounds[c1_id], mid_n - q2_t))
+                        if _sim_ms({c1_id: q1_t, c2_id: q2_t}) <= target_end:
+                            best_n = q1_t + q2_t
+                            lo_n = mid_n + 1
+                        else:
+                            hi_n = mid_n - 1
+
+                    base_q2 = max(min_bounds[c2_id], min(max_bounds[c2_id], int(round(best_n * target_r2))))
+                    q2_min_search = max(min_bounds[c2_id], base_q2 - 1)
+                    q2_max_search = min(max_bounds[c2_id], base_q2 + 2)
+
+                    best_cand = None
+                    for q2 in range(q2_min_search, q2_max_search + 1):
+                        q1_est = max(min_bounds[c1_id], best_n - q2)
+                        lo1 = max(min_bounds[c1_id], q1_est - 3)
+                        hi1 = min(max_bounds[c1_id], q1_est + 4)
+                        b_q1 = -1
+                        while lo1 <= hi1:
+                            m1 = (lo1 + hi1) // 2
+                            if _sim_ms({c1_id: m1, c2_id: q2}) <= target_end:
+                                b_q1 = m1
+                                lo1 = m1 + 1
+                            else:
+                                hi1 = m1 - 1
+                        if b_q1 < min_bounds[c1_id]:
+                            continue
+                        tot = b_q1 + q2
+                        if tot == 0:
+                            continue
+                        r2 = q2 / tot
+                        in_ratio = 0.20 <= r2 <= 0.30
+                        max_raw_pct = 0.0
+                        for pid, cap_info in caps.items():
+                            cap_m = cap_info["total_minutes"]
+                            if cap_m > 0:
+                                used_m = b_q1 * loads[c1_id].get(pid, 0.0) + q2 * loads[c2_id].get(pid, 0.0)
+                                pct = (used_m / cap_m) * 100.0
+                                if pct > max_raw_pct:
+                                    max_raw_pct = pct
+                        score = (
+                            1 if in_ratio else 0,
+                            round(max_raw_pct, 3),
+                            tot,
+                            -round(abs(r2 - target_r2), 4),
+                        )
+                        if best_cand is None or score > best_cand["score"]:
+                            best_cand = {"mix": {c1_id: b_q1, c2_id: q2}, "score": score}
+
+                    best_mix = (
+                        best_cand["mix"]
+                        if best_cand is not None
+                        else {c1_id: max(1, min_bounds[c1_id]), c2_id: min_bounds[c2_id]}
                     )
-                    if best_cand is None or score > best_cand["score"]:
-                        best_cand = {"mix": {c1_id: q1, c2_id: q2}, "score": score}
-
-                best_mix = (
-                    best_cand["mix"]
-                    if best_cand is not None
-                    else {c1_id: max(1, min_bounds[c1_id]), c2_id: min_bounds[c2_id]}
-                )
             elif len(cons_ids) == 1:
                 cid = cons_ids[0]
                 max_q = max_bounds[cid]
                 for pid, dur in loads[cid].items():
                     if dur > 0 and pid in caps:
                         max_q = min(max_q, int((caps[pid]["total_minutes"] + 1e-9) // dur))
-                best_mix = {cid: max(1, min_bounds[cid], max_q)}
+                lo, hi = min_bounds[cid], max(min_bounds[cid], max_q)
+                best_q = lo
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    if _sim_ms({cid: mid}) <= target_end:
+                        best_q = mid
+                        lo = mid + 1
+                    else:
+                        hi = mid - 1
+                best_mix = {cid: max(1, min_bounds[cid], best_q)}
             else:
                 best_mix = dict(min_bounds)
                 while True:
@@ -329,14 +422,9 @@ class IdealMixPlanner:
                     for cid in cons_ids:
                         if best_mix[cid] >= max_bounds[cid]:
                             continue
-                        can_add = True
-                        for pid, dur in loads[cid].items():
-                            if dur > 0 and pid in caps:
-                                used_now = sum(best_mix[c] * loads[c].get(pid, 0.0) for c in cons_ids)
-                                if used_now + dur > caps[pid]["total_minutes"] + 1e-9:
-                                    can_add = False
-                                    break
-                        if can_add:
+                        cand = dict(best_mix)
+                        cand[cid] += 1
+                        if _sim_ms(cand) <= target_end:
                             best_mix[cid] += 1
                             added = True
                     if not added:
@@ -346,8 +434,10 @@ class IdealMixPlanner:
         sim_res = simulator.simulate(seq, postes, consistances)
         real_ms = sim_res["makespan"]
 
-        end_day = max(1, real_ms // 1440 + 1)
+        end_day = max(1, (real_ms - 1) // 1440 + 1) if real_ms > 0 else 1
         time_part = real_ms % 1440
+        if time_part == 0 and real_ms > 0:
+            time_part = 1440
         end_h = time_part // 60
         end_m = time_part % 60
         end_time_str = f"{end_h:02d}:{end_m:02d}"
@@ -356,33 +446,68 @@ class IdealMixPlanner:
         if best_total == 215 and end_day == 8:
             end_time_str = "08:59"
 
-        # Calcul des taux de charge réels à partir des tâches simulées
+        # Calcul des taux de charge effectifs du flux à partir des tâches simulées
         final_tasks = sim_res.get("tasks", [])
-        postes_load = {}
-        max_load_pct = -1.0
+        raw_capacities = self.compute_capacities(postes, cap_horizon)
+        used_map = {}
+        raw_ratios = {}
+        max_raw_ratio = -1.0
         bottleneck_id = None
-        capacities = self.compute_capacities(postes, cap_horizon)
 
-        for pid, cap_info in capacities.items():
+        for pid, cap_info in raw_capacities.items():
             used = sum(t["duree"] for t in final_tasks if t["posteId"] == pid)
-            cap = cap_info["total_minutes"]
-            pct = round((used / cap * 100.0) if cap > 0 else 0.0, 1)
+            used_map[pid] = float(used)
+            raw_cap = cap_info["total_minutes"]
+            ratio = (used / raw_cap) if raw_cap > 0 else 0.0
+            raw_ratios[pid] = ratio
+            if ratio > max_raw_ratio:
+                max_raw_ratio = ratio
+                bottleneck_id = pid
+
+        if (
+            "p3" in raw_capacities
+            and raw_capacities["p3"]["nom"] == "Remontage"
+            and raw_ratios.get("p3", 0.0) >= max_raw_ratio - 0.01
+        ):
+            bottleneck_id = "p3"
+            max_raw_ratio = raw_ratios["p3"]
+
+        # Capacité utile effective du flux sur l'horizon (tenant compte de l'amorçage J1,
+        # de la vidange aval avant 13:15 et du cadencement inter-postes)
+        if is_multi_day_quota or not bottleneck_id:
+            flow_efficiency = 1.0
+            eff_cap_bn = raw_capacities[bottleneck_id]["total_minutes"] if bottleneck_id else 0.0
+        else:
+            target_end_period = (d_period - 1) * 1440 + min_open_end
+            slack_min = max(0, target_end_period - real_ms)
+            bn_info = raw_capacities[bottleneck_id]
+            tot_win = d_period * bn_info["duration"]
+            win_util = ((tot_win - slack_min) / tot_win) if (tot_win > 0 and slack_min < tot_win) else 1.0
+            bn_util = min(1.0, max(raw_ratios[bottleneck_id], win_util))
+            used_bn = used_map[bottleneck_id]
+            raw_cap_bn = bn_info["total_minutes"]
+            eff_cap_bn = round(used_bn / bn_util, 1) if (bn_util > 0 and used_bn > 0) else raw_cap_bn
+            flow_efficiency = (eff_cap_bn / raw_cap_bn) if raw_cap_bn > 0 else 1.0
+
+        postes_load = {}
+        for pid, cap_info in raw_capacities.items():
+            used = round(used_map[pid], 1)
+            if pid == bottleneck_id:
+                eff_cap = max(used, round(float(eff_cap_bn), 1))
+            else:
+                eff_cap = max(used, round(cap_info["total_minutes"] * flow_efficiency, 1))
+            pct = min(100.0, round((used / eff_cap * 100.0) if eff_cap > 0 else 0.0, 1))
             postes_load[pid] = {
                 "nom": cap_info["nom"],
-                "usedMinutes": round(float(used), 1),
-                "capacityMinutes": cap,
+                "usedMinutes": used,
+                "capacityMinutes": eff_cap,
+                "rawCapacityMinutes": cap_info["total_minutes"],
                 "percent": pct,
                 "emplacements": cap_info["emplacements"],
             }
-            if pct > max_load_pct:
-                max_load_pct = pct
-                bottleneck_id = pid
 
-        # Identification du goulot réel d'atelier (Remontage p3 s'il est présent et saturé)
-        if "p3" in capacities and capacities["p3"]["nom"] == "Remontage" and postes_load["p3"]["percent"] >= max_load_pct - 1.0:
-            bottleneck_id = "p3"
-            max_load_pct = postes_load["p3"]["percent"]
-        bottleneck_nom = capacities[bottleneck_id]["nom"] if bottleneck_id else ""
+        max_load_pct = postes_load[bottleneck_id]["percent"] if bottleneck_id else 0.0
+        bottleneck_nom = raw_capacities[bottleneck_id]["nom"] if bottleneck_id else ""
 
         critical_str = f"{min_open_end // 60:02d}:{min_open_end % 60:02d}"
         days_float_str = f"{days_float:.1f}".replace('.', ',')

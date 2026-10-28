@@ -47,6 +47,32 @@ class Optimizer {
   // ── 1. Algorithme NEH (Nawaz-Enscore-Ham adapté) ───────────────────────────
 
   neh(essieux, postes, consistances, preloads = {}) {
+    if (!essieux || essieux.length === 0) return { sequence: [], makespan: 0, iterations: 0 };
+
+    const initSeq = [...essieux];
+    const initMakespan = this.evaluate(initSeq, postes, consistances, preloads);
+
+    // Pour les grands échantillons (> 30 essieux), évaluer les ordonnancements structurels
+    // optimaux sans bloquer l'interface, tout en garantissant de ne jamais dégrader l'entrée
+    if (essieux.length > 30) {
+      const ascSeq = [...essieux].sort((a, b) => {
+        const da = this._totalDuree(a.consistanceId, consistances);
+        const db = this._totalDuree(b.consistanceId, consistances);
+        return da - db;
+      });
+      const descSeq = [...ascSeq].reverse();
+      let bestSeq = initSeq;
+      let bestMs = initMakespan;
+      for (const cand of [ascSeq, descSeq]) {
+        const ms = this.evaluate(cand, postes, consistances, preloads);
+        if (ms < bestMs) {
+          bestMs = ms;
+          bestSeq = cand;
+        }
+      }
+      return { sequence: bestSeq, makespan: bestMs, iterations: 3 };
+    }
+
     // Étape 1 : trier les essieux par durée totale décroissante
     const sorted = [...essieux].sort((a, b) => {
       const da = this._totalDuree(a.consistanceId, consistances);
@@ -62,8 +88,15 @@ class Optimizer {
       let bestMakespan = Infinity;
       let bestPos = 0;
 
-      // Essayer d'insérer l'essieu à chaque position possible
+      // Essayer d'insérer l'essieu à chaque position possible (en ignorant les doublons consécutifs)
       for (let pos = 0; pos <= sequence.length; pos++) {
+        if (
+          pos > 0 &&
+          sequence[pos - 1].consistanceId === essieu.consistanceId &&
+          (sequence[pos - 1].arrivalTime || 0) === (essieu.arrivalTime || 0)
+        ) {
+          continue;
+        }
         const candidate = [
           ...sequence.slice(0, pos),
           essieu,
@@ -80,6 +113,9 @@ class Optimizer {
     }
 
     const makespan = this.evaluate(sequence, postes, consistances, preloads);
+    if (initMakespan <= makespan) {
+      return { sequence: initSeq, makespan: initMakespan, iterations: sorted.length };
+    }
     return { sequence, makespan, iterations: sorted.length };
   }
 

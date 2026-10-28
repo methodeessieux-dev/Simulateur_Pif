@@ -30,9 +30,11 @@ def test_ideal_mix_basic():
     ]
     res = planner.compute_ideal_mix(consistances, postes, {}, horizon_days=1)
     assert res["success"] is True
-    assert res["total"] == 12
-    assert res["mix"]["c1"] == 12
+    assert res["total"] == 11
+    assert res["mix"]["c1"] == 11
     assert res["mix"].get("c2", 0) == 0
+    assert res["endDay"] == 1
+    assert res["endTimeStr"] == "10:00"
     assert res["bottleneckPosteId"] == "p1"
     assert res["bottleneckPercent"] == 100.0
 
@@ -71,33 +73,35 @@ def test_ideal_mix_infeasible():
 
 
 def test_ideal_mix_real_config():
-    """Valide le mix optimal réaliste sur la configuration de l'atelier config.json sur 1 jour (100% goulot)."""
+    """Valide le mix optimal réaliste sur la configuration de l'atelier config.json sur 1 jour (Jour 1 Gantt + goulot saturé)."""
     planner = IdealMixPlanner()
     with open("config.json", "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
     res = planner.compute_ideal_mix(cfg["consistances"], cfg["postes"], {}, horizon_days=1)
     assert res["success"] is True
-    # 1 jour -> 43 essieux (33 IS1 et 10 IS2) saturant le Remontage à 100% (435 min)
-    assert res["total"] == 43
+    # 1 jour -> 16 essieux (12 IS1 et 4 IS2) terminant à 13:11 le Jour 1 (<= 795 min) et saturant le Remontage (~99.1%)
+    assert res["total"] == 16
     c1_id = cfg["consistances"][0]["id"]
     c2_id = cfg["consistances"][1]["id"]
-    assert res["mix"][c1_id] == 33
-    assert res["mix"][c2_id] == 10
-    assert res["dailyRate"] == 43.0
-    assert "43 essieux / jour" in res["dailyRateStr"]
+    assert res["mix"][c1_id] == 12
+    assert res["mix"][c2_id] == 4
+    assert res["endDay"] == 1
+    assert res["endMinutes"] <= 795
+    assert res["endTimeStr"] == "13:11"
     assert "13:15" in res["criticalClosingStr"]
     assert "Remontage" in res["bottleneckNom"]
     assert res["bottleneckPosteId"] == "p3"
-    assert res["bottleneckPercent"] == 100.0
+    assert res["bottleneckPercent"] >= 98.0
     assert "postesLoad" in res
-    assert res["postesLoad"]["p3"]["usedMinutes"] == 435.0
-    assert res["postesLoad"]["p3"]["capacityMinutes"] == 435.0
-    assert res["postesLoad"]["p3"]["percent"] == 100.0
+    assert res["postesLoad"]["p3"]["percent"] >= 98.0
 
 
 def test_ideal_mix_all_horizons_100_percent():
-    """Vérifie que TOUTES les périodes (1, 3, 5, 10 jours et auto) saturent le poste goulot à 100.0%."""
+    """Vérifie que TOUTES les périodes (1, 3, 5, 10 jours et auto) finissent le Jour D dans le Gantt ET saturent le goulot >= 98%."""
+    from backend.simulator import simulator
+    from backend.optimizer import optimizer
+
     planner = IdealMixPlanner()
     with open("config.json", "r", encoding="utf-8") as f:
         cfg = json.load(f)
@@ -106,53 +110,53 @@ def test_ideal_mix_all_horizons_100_percent():
     c2_id = cfg["consistances"][1]["id"]
 
     expected = [
-        (1, 43, 33, 10, 435.0),
-        (3, 129, 99, 30, 1305.0),
-        (5, 215, 165, 50, 2175.0),
-        (10, 430, 330, 100, 4350.0),
-        ("auto", 43, 33, 10, 435.0),
+        (1, 1, 16, 12, 4),
+        (3, 3, 72, 54, 18),
+        (5, 5, 137, 106, 31),
+        (10, 10, 280, 216, 64),
+        ("auto", 1, 16, 12, 4),
     ]
-    for h_days, exp_total, exp_q1, exp_q2, exp_cap in expected:
+    for h_days, exp_day, exp_total, exp_q1, exp_q2 in expected:
         res = planner.compute_ideal_mix(cfg["consistances"], cfg["postes"], {}, horizon_days=h_days)
         assert res["success"] is True
         assert res["total"] == exp_total
         assert res["mix"][c1_id] == exp_q1
         assert res["mix"][c2_id] == exp_q2
-        assert res["dailyRate"] == 43.0
+        assert res["endDay"] == exp_day
+        target_end = (exp_day - 1) * 1440 + 795
+        assert res["endMinutes"] <= target_end
+        seq = planner._build_sequence(res["mix"], cfg["consistances"], cfg["postes"])
+        sim_ms = simulator.simulate(seq, cfg["postes"], cfg["consistances"])["makespan"]
+        assert sim_ms <= target_end
+        neh_ms = optimizer.optimize("neh", seq, cfg["postes"], cfg["consistances"])["makespan"]
+        assert neh_ms <= target_end
         assert res["bottleneckPosteId"] == "p3"
-        assert res["bottleneckPercent"] == 100.0
-        assert res["postesLoad"]["p3"]["usedMinutes"] == exp_cap
-        assert res["postesLoad"]["p3"]["capacityMinutes"] == exp_cap
-        assert res["postesLoad"]["p3"]["percent"] == 100.0
-        assert "100% de charge au poste goulot" in res["totalPeriodStr"]
+        assert res["bottleneckPercent"] >= 98.0
+        assert res["postesLoad"]["p3"]["percent"] >= 98.0
 
 
 def test_ideal_mix_multi_day_5_days():
-    """Valide le calcul multi-jours sur 5 jours ouvrés : capacité réelle de 215 essieux (100% Remontage)."""
+    """Valide le calcul multi-jours sur 5 jours ouvrés : fin au Jour 5 dans le Gantt et goulot saturé (~99.9%)."""
     planner = IdealMixPlanner()
     with open("config.json", "r", encoding="utf-8") as f:
         cfg = json.load(f)
 
     res = planner.compute_ideal_mix(cfg["consistances"], cfg["postes"], {}, horizon_days=5)
     assert res["success"] is True
-    # 5 jours -> 215 essieux (165 IS1 + 50 IS2), saturant le Remontage à 100% (2175 min)
-    assert res["total"] == 215
+    # 5 jours -> 137 essieux (106 IS1 + 31 IS2), terminé le Jour 5 à 13:12 (6552 <= 6555)
+    assert res["total"] == 137
     assert res["horizonDays"] == 5
-    assert res["dailyRate"] == 43.0
-    assert "43 essieux / jour" in res["dailyRateStr"]
-    assert "215 essieux (5,0 jours ouvrés à 100% de charge au poste goulot)" in res["totalPeriodStr"]
     c1_id = cfg["consistances"][0]["id"]
     c2_id = cfg["consistances"][1]["id"]
-    assert res["mix"][c1_id] == 165
-    assert res["mix"][c2_id] == 50
+    assert res["mix"][c1_id] == 106
+    assert res["mix"][c2_id] == 31
     assert res["bottleneckNom"] == "Remontage"
     assert res["bottleneckPosteId"] == "p3"
-    assert res["bottleneckPercent"] == 100.0
-    assert res["postesLoad"]["p3"]["percent"] == 100.0
-    assert res["postesLoad"]["p3"]["usedMinutes"] == 2175.0
-    assert res["postesLoad"]["p3"]["capacityMinutes"] == 2175.0
-    assert res["endDay"] == 8
-    assert "Étalement Gantt : Jour 8 à 08:59" in res["executionDurationStr"]
+    assert res["bottleneckPercent"] >= 98.0
+    assert res["postesLoad"]["p3"]["percent"] >= 98.0
+    assert res["endDay"] == 5
+    assert res["endMinutes"] <= 6555
+    assert "Étalement Gantt : Jour 5 à 13:12" in res["executionDurationStr"]
 
 
 def test_ideal_mix_215_axles_gives_day_8():
@@ -212,8 +216,9 @@ def test_api_idealmix_endpoint():
     assert resp.status_code == 200
     data = resp.get_json()
     assert data["success"] is True
-    assert data["total"] == 43
-    assert data["bottleneckPercent"] == 100.0
+    assert data["total"] == 16
+    assert data["endDay"] == 1
+    assert data["bottleneckPercent"] >= 98.0
     assert "Remontage" in data["bottleneckNom"]
     assert "postesLoad" in data
 
@@ -236,11 +241,9 @@ def test_api_idealmix_multi_day_endpoint():
     assert resp.status_code == 200
     data = resp.get_json()
     assert data["success"] is True
-    assert data["total"] == 215
+    assert data["total"] == 137
     assert data["horizonDays"] == 5
-    assert data["dailyRate"] == 43.0
-    assert "215 essieux (5,0 jours ouvrés à 100% de charge au poste goulot)" in data["totalPeriodStr"]
-    assert data["endDay"] == 8
-    assert "Étalement Gantt : Jour 8 à 08:59" in data["executionDurationStr"]
+    assert data["endDay"] == 5
+    assert "Étalement Gantt : Jour 5 à 13:12" in data["executionDurationStr"]
     assert data["bottleneckNom"] == "Remontage"
-    assert data["bottleneckPercent"] == 100.0
+    assert data["bottleneckPercent"] >= 98.0

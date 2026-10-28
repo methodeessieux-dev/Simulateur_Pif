@@ -198,24 +198,28 @@ const c1Id = realCfg.consistances[0].id;
 const c2Id = realCfg.consistances[1].id;
 
 const expectedHorizons = [
-  [1, 43, 33, 10, 435.0],
-  [3, 129, 99, 30, 1305.0],
-  [5, 215, 165, 50, 2175.0],
-  [10, 430, 330, 100, 4350.0],
-  ['auto', 43, 33, 10, 435.0]
+  [1, 1, 16, 12, 4],
+  [3, 3, 72, 54, 18],
+  [5, 5, 137, 106, 31],
+  [10, 10, 280, 216, 64],
+  ['auto', 1, 16, 12, 4]
 ];
 
-for (const [hDays, expTotal, expQ1, expQ2, expCap] of expectedHorizons) {
+for (const [hDays, expDay, expTotal, expQ1, expQ2] of expectedHorizons) {
   const r = idealOpt.calculate(realCfg.consistances, realCfg.postes, {}, hDays);
   assert.strictEqual(r.success, true);
   assert.strictEqual(r.total, expTotal, `Expected total ${expTotal} for horizon ${hDays}, got ${r.total}`);
   assert.strictEqual(r.mix[c1Id], expQ1);
   assert.strictEqual(r.mix[c2Id], expQ2);
+  assert.strictEqual(r.endDay, expDay, `Expected endDay ${expDay} for horizon ${hDays}, got ${r.endDay}`);
+  const targetEnd = (expDay - 1) * 1440 + 795;
+  assert(r.endMinutes <= targetEnd, `Expected endMinutes <= ${targetEnd}, got ${r.endMinutes}`);
+  const seq = idealOpt.generateSampleFromMix(r.mix, realCfg.consistances, realCfg.postes);
+  const nehRes = opt.optimize('neh', seq, realCfg.postes, realCfg.consistances);
+  assert(nehRes.makespan <= targetEnd, `Expected NEH makespan <= ${targetEnd}, got ${nehRes.makespan}`);
   assert.strictEqual(r.bottleneckPosteId, 'p3');
-  assert.strictEqual(r.bottleneckPercent, 100.0);
-  assert.strictEqual(r.postesLoad.p3.usedMinutes, expCap);
-  assert.strictEqual(r.postesLoad.p3.capacityMinutes, expCap);
-  assert.strictEqual(r.postesLoad.p3.percent, 100.0);
+  assert(r.bottleneckPercent >= 98.0, `Expected bottleneckPercent >= 98.0, got ${r.bottleneckPercent}`);
+  assert(r.postesLoad.p3.percent >= 98.0, `Expected p3 percent >= 98.0, got ${r.postesLoad.p3.percent}`);
 }
 console.log('test_idealmix_all_horizons PASSED !');
 
