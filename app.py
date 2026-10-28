@@ -287,7 +287,8 @@ def api_idealmix():
         consistances = payload.get("consistances", [])
         postes = payload.get("postes", [])
         constraints = payload.get("constraints", {})
-        result = ideal_mix_planner.compute_ideal_mix(consistances, postes, constraints)
+        horizon_days = payload.get("horizonDays", "auto")
+        result = ideal_mix_planner.compute_ideal_mix(consistances, postes, constraints, horizon_days=horizon_days)
         return jsonify(result), (200 if result.get("success") else 400)
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 400

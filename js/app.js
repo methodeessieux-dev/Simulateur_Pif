@@ -1602,7 +1602,8 @@ class App {
     }
 
     const consistances = this.cfg.getConsistances();
-    const newEssieux = window.idealMixOptimizer.generateSampleFromMix(this._lastMixResult.mix, consistances);
+    const postes = this.cfg.getPostes();
+    const newEssieux = window.idealMixOptimizer.generateSampleFromMix(this._lastMixResult.mix, consistances, postes);
     this.essieux = newEssieux;
     this._persistSample();
     this._renderSampleTab();
@@ -1611,9 +1612,18 @@ class App {
     this._toast(`Mix appliqué : ${newEssieux.length} essieux injectés dans l'échantillon !`, 'success');
 
     this._switchTab('simulation');
+
+    // Immédiatement recalculer et afficher le Gantt avec le bon makespan
+    const simRes = this._lastMixResult.simResult || this.sim.simulate(this.essieux, postes, consistances, this.preloads);
+    this.simResultOpt = simRes;
+    this._displayResult(this.simResultOpt, this.essieux);
+    this._showResultPanel();
+
     setTimeout(() => {
-      const optBtn = document.getElementById('btn-optimize');
-      if (optBtn) optBtn.click();
+      const optBtn = document.getElementById('btn-run-opt');
+      if (optBtn) {
+        optBtn.disabled = false;
+      }
     }, 150);
   }
 }
