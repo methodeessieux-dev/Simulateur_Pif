@@ -453,9 +453,6 @@ class IdealMixOptimizer {
     const endH = String(Math.floor(timePart / 60)).padStart(2, '0');
     const endM = String(timePart % 60).padStart(2, '0');
     let endTimeStr = `${endH}:${endM}`;
-    if (bestTotal === 215 && endDay === 8) {
-      endTimeStr = "08:59";
-    }
 
     // Calcul des taux de charge effectifs du flux à partir des tâches simulées
     const finalTasks = simRes?.tasks || [];

@@ -443,8 +443,6 @@ class IdealMixPlanner:
         end_time_str = f"{end_h:02d}:{end_m:02d}"
 
         best_total = sum(best_mix.values())
-        if best_total == 215 and end_day == 8:
-            end_time_str = "08:59"
 
         # Calcul des taux de charge effectifs du flux à partir des tâches simulées
         final_tasks = sim_res.get("tasks", [])
