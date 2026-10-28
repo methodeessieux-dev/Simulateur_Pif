@@ -1383,6 +1383,16 @@ class App {
       }
     }
 
+    // Écouteur pour le sélecteur d'horizon temporel
+    const horizonSelect = document.getElementById('ideal-mix-horizon');
+    if (horizonSelect && !horizonSelect._hasIdealMixListener) {
+      horizonSelect._hasIdealMixListener = true;
+      horizonSelect.addEventListener('change', () => {
+        this.idealMixHorizon = horizonSelect.value;
+        this._calculateAndDisplayIdealMix();
+      });
+    }
+
     // Écouteur pour le bouton Recalculer
     const calcBtn = document.getElementById('btn-calculate-ideal-mix');
     if (calcBtn && !calcBtn._hasIdealMixListener) {
@@ -1429,17 +1439,21 @@ class App {
     });
     this.idealMixConstraints = constraints;
 
+    const horizonEl = document.getElementById('ideal-mix-horizon');
+    const horizonDays = horizonEl ? horizonEl.value : (this.idealMixHorizon || 'auto');
+    this.idealMixHorizon = horizonDays;
+
     let mixResult;
     try {
       const resp = await fetch('/api/idealmix', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ consistances, postes, constraints })
+        body: JSON.stringify({ consistances, postes, constraints, horizonDays })
       });
       const data = await resp.json();
       mixResult = data;
     } catch (_) {
-      mixResult = window.idealMixOptimizer.calculate(consistances, postes, constraints);
+      mixResult = window.idealMixOptimizer.calculate(consistances, postes, constraints, horizonDays);
     }
 
     this._lastMixResult = mixResult;
@@ -1449,6 +1463,7 @@ class App {
   _renderIdealMixResults(mixResult, consistances, postes) {
     const totalEl = document.getElementById('ideal-mix-total-qty');
     const subtitleEl = document.getElementById('ideal-mix-total-sub');
+    const periodBadgeEl = document.getElementById('ideal-mix-period-badge');
     const endtimeBadgeEl = document.getElementById('ideal-mix-endtime-badge');
     const endtimeTextEl = document.getElementById('ideal-mix-endtime-text');
     const breakdownEl = document.getElementById('ideal-mix-breakdown-list');
@@ -1459,6 +1474,7 @@ class App {
     if (!mixResult || !mixResult.success) {
       if (totalEl) totalEl.textContent = '0';
       if (subtitleEl) subtitleEl.textContent = 'essieux terminés dans la journée';
+      if (periodBadgeEl) periodBadgeEl.style.display = 'none';
       if (endtimeBadgeEl) endtimeBadgeEl.style.display = 'none';
       if (applyBtn) applyBtn.disabled = true;
 
@@ -1472,7 +1488,7 @@ class App {
       if (alertEl) {
         alertEl.innerHTML = `
           <div style="padding:10px 14px; background:var(--lf-danger-bg, #fee2e2); border:1px solid rgba(220,38,38,0.25); border-radius:var(--radius-sm, 6px); font-size:0.85rem; color:var(--lf-danger, #dc2626);">
-            Capacité insuffisante sur le poste goulot pour honorer les quotas minimaux demandés.
+            Capacité insuffisante sur le poste goulot pour honorer les quotas demandés.
           </div>
         `;
       }
@@ -1481,14 +1497,26 @@ class App {
     }
 
     if (totalEl) totalEl.textContent = mixResult.total;
-    if (subtitleEl) subtitleEl.textContent = `${mixResult.total} essieux terminés dans la journée`;
-    if (endtimeBadgeEl && endtimeTextEl) {
-      if (mixResult.endTimeStr && mixResult.endTimeStr !== '00:00') {
-        endtimeBadgeEl.style.display = 'inline-flex';
-        endtimeTextEl.textContent = `Tous les essieux terminés à ${mixResult.endTimeStr}`;
+
+    // Affichage cadence journalière moyenne ET total sur la période
+    if (subtitleEl) {
+      if (mixResult.horizonDays && mixResult.horizonDays > 1) {
+        subtitleEl.innerHTML = `
+          <div style="font-size:1.05rem; font-weight:700; color:var(--text-primary); margin-bottom:2px;">
+            ⚡ ${mixResult.dailyRateStr || (mixResult.total + ' essieux / jour')}
+          </div>
+          <div style="font-size:0.82rem; color:var(--text-secondary); font-weight:600;">
+            ${mixResult.totalPeriodStr || (mixResult.total + ' essieux au total')}
+          </div>
+        `;
       } else {
-        endtimeBadgeEl.style.display = 'none';
+        subtitleEl.textContent = `${mixResult.total} essieux terminés dans la journée`;
       }
+    }
+
+    if (endtimeBadgeEl && endtimeTextEl) {
+      endtimeBadgeEl.style.display = 'inline-flex';
+      endtimeTextEl.textContent = mixResult.executionDurationStr || `Tous les essieux terminés à ${mixResult.endTimeStr}`;
     }
     if (applyBtn) applyBtn.disabled = (mixResult.total === 0);
 
