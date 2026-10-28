@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Simulateur AtEs — Atelier Maintenance Essieux Wagons</title>
+  <meta name="description" content="Simulateur et optimiseur de file d'attente pour atelier de maintenance d'essieux de wagons de fret. Visualisation Gantt, algorithmes d'optimisation, animation temps réel.">
+
+  <!-- Styles -->
+  <link rel="stylesheet" href="css/style.css">
+
+  <!-- Libs CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+</head>
+<body>
+<div class="app-container">
+
+  <!-- ── HEADER LORMAFER STANDARD ──────────────────────────────────────────── -->
+  <header class="app-header">
+    <div class="header-left">
+      <div class="brand" onclick="window.location.reload()" title="Recharger l'application">
+        <span class="brand-logo">LF</span>
+        <span class="brand-title">LORMAFER</span>
+        <span class="brand-subtitle">Simulateur AtEs</span>
+      </div>
+
+      <nav class="app-nav">
+        <button class="nav-btn active" data-tab="config" id="nav-config">
+          <span class="nav-icon">🔧</span>
+          <span>Configuration</span>
+        </button>
+        <button class="nav-btn" data-tab="sample" id="nav-sample">
+          <span class="nav-icon">📋</span>
+          <span>Échantillon</span>
+          <span class="badge" id="essieux-count">0</span>
+        </button>
+        <button class="nav-btn" data-tab="simulation" id="nav-simulation">
+          <span class="nav-icon">▶️</span>
+          <span>Simulation</span>
+        </button>
+        <button class="nav-btn" data-tab="steady-state" id="nav-steady-state">
+          <span class="nav-icon">📊</span>
+          <span>Régime Stabilisé</span>
+        </button>
+        <button class="nav-btn" data-tab="ideal-mix" id="nav-ideal-mix">
+          <span class="nav-icon">🎯</span>
+          <span>Mix Idéal</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="header-right">
+      <span class="badge-env" title="Environnement de production LORMAFER">
+        <span class="pulse-dot"></span> Environnement: prod
+      </span>
+      <span class="file-status file-status--none" id="file-status" title="État de la base PostgreSQL">🐘 Connexion PostgreSQL…</span>
+      <button class="btn btn-secondary btn-sm" id="btn-sync-pg" title="Recharger les données depuis PostgreSQL">🔄 Sync DB</button>
+      <button class="btn btn-secondary btn-sm config-only" id="btn-reconnect-file" style="display:none">🔓 Reconnecter</button>
+      <button class="btn btn-secondary btn-sm config-only" id="btn-link-file" style="display:none">📂 Lier config.json</button>
+      <button class="btn btn-ghost btn-sm config-only" id="btn-reset-config">↺ Réinit</button>
+      <div class="user-pill" title="Utilisateur connecté">
+        <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
+        <span>Lormafer</span>
+      </div>
+      <button class="btn-quit" id="btn-quitter-app" title="Arrêt propre du serveur et fermeture de la fenêtre">⏻ Quitter</button>
+    </div>
+  </header>
+
+  <!-- ── MAIN ─────────────────────────────────────────────────────────────── -->
+  <main class="app-main">
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         ONGLET 1 : CONFIGURATION
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <div class="tab-content active" id="tab-config">
+
+      <div class="config-grid">
+
+        <!-- Postes -->
+        <div class="glass-card config-col-left">
+          <div class="section-header">
+            <div class="section-title">
+              <div class="section-icon">🏭</div>
+              Postes de travail
+            </div>
+          </div>
+
+          <!-- Plage horaire globale par défaut -->
+          <div class="global-hours-setting" style="margin-bottom:14px; padding: 10px 14px; background: rgba(34,197,94,0.04); border: 1px dashed rgba(34,197,94,0.2); border-radius: var(--radius-sm)">
+            <div style="font-size:0.82rem; font-weight:600; color:var(--text-secondary); margin-bottom:8px">⚙️ Plage horaire par défaut (tous les postes)</div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+              <input type="time" id="global-open" value="07:00" class="poste-inline-open" style="padding:4px 6px; font-size:0.8rem">
+              <span style="font-size:0.75rem; color:var(--text-muted)">à</span>
+              <input type="time" id="global-close" value="13:15" class="poste-inline-close" style="padding:4px 6px; font-size:0.8rem">
+              <button class="btn btn-secondary btn-sm" id="btn-apply-global-hours" style="font-size:0.75rem; padding: 5px 10px; margin-left:auto">Appliquer à tous</button>
+            </div>
+          </div>
+
+          <div class="config-list" id="postes-list"></div>
+
+          <form class="form-inline" id="add-poste-form" style="flex-wrap:wrap; gap:10px">
+            <div class="form-group" style="flex:2; min-width:140px">
+              <label for="poste-nom">Nom du poste</label>
+              <input type="text" id="poste-nom" placeholder="Ex : Démontage" required>
+            </div>
+            <div class="form-group" style="flex:1; min-width:80px">
+              <label for="poste-emplacements">Empl.</label>
+              <input type="number" id="poste-emplacements" value="1" min="1" max="20">
+            </div>
+            <div class="form-group" style="flex:0 0 auto; min-width:90px">
+              <label for="poste-open">Ouverture</label>
+              <input type="time" id="poste-open" value="00:00">
+            </div>
+            <div class="form-group" style="flex:0 0 auto; min-width:90px">
+              <label for="poste-close">Fermeture</label>
+              <input type="time" id="poste-close" value="23:59">
+            </div>
+            <div class="form-group" style="flex:0 0 auto; min-width:110px" title="Capacité maximale du stock tampon amont devant ce poste (laisser vide pour illimité)">
+              <label for="poste-tampon">📦 Tampon</label>
+              <input type="number" id="poste-tampon" placeholder="Illimité" min="0" max="99">
+            </div>
+            <button type="submit" class="btn btn-primary" style="align-self:flex-end; margin-bottom:0">+ Ajouter</button>
+          </form>
+        </div>
+
+        <!-- Consistances -->
+        <div class="glass-card config-col-right">
+          <div class="section-header">
+            <div class="section-title">
+              <div class="section-icon">📑</div>
+              Consistances
+            </div>
+          </div>
+          <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:12px">
+            Cliquez sur une consistance pour voir et modifier ses opérations.
+          </p>
+
+          <div class="config-list" id="consistances-list"></div>
+
+          <form class="form-inline" id="add-consistance-form">
+            <div class="form-group" style="flex:2">
+              <label for="cons-nom">Nom de la consistance</label>
+              <input type="text" id="cons-nom" placeholder="Ex : Révision Complète" required>
+            </div>
+            <div class="form-group" style="flex:0 0 auto; min-width:70px">
+              <label for="cons-couleur">Couleur</label>
+              <input type="color" id="cons-couleur" value="#3b82f6">
+            </div>
+            <button type="submit" class="btn btn-primary">+ Ajouter</button>
+          </form>
+        </div>
+
+        <!-- Panneau Opérations -->
+        <div class="glass-card config-ops-panel" id="operations-panel" style="display:none">
+          <div class="section-header">
+            <div class="section-title">
+              <div class="section-icon">🔩</div>
+              <span class="ops-title">Opérations</span>
+            </div>
+            <p style="font-size:0.8rem;color:var(--text-muted)">Les opérations sont exécutées dans l'ordre affiché (séquentielles).</p>
+          </div>
+
+          <div class="config-list" id="operations-list"></div>
+
+          <form class="form-inline" id="add-op-form" style="margin-top:16px; padding-top:16px; border-top:1px solid var(--border)">
+            <div class="form-group" style="flex:2">
+              <label for="op-nom">Nom de l'opération</label>
+              <input type="text" id="op-nom" placeholder="Ex : Dépose roulement" required>
+            </div>
+            <div class="form-group" style="flex:1; min-width:130px">
+              <label for="op-poste-select">Poste associé</label>
+              <select id="op-poste-select"></select>
+            </div>
+            <div class="form-group" style="flex:0 0 auto; min-width:110px">
+              <label for="op-duree">Durée (min)</label>
+              <input type="number" id="op-duree" value="30" min="1" max="9999" required>
+            </div>
+            <div class="form-group" style="flex:0 0 auto; min-width:120px" title="Temps de déplacement/transport avant cette opération (ex : convoyage entre postes)">
+              <label for="op-delai">🚚 Dépl. (min)</label>
+              <input type="number" id="op-delai" value="0" min="0" max="9999">
+            </div>
+            <button type="submit" class="btn btn-primary">+ Ajouter op.</button>
+          </form>
+        </div>
+
+      </div><!-- /config-grid -->
+    </div><!-- /tab-config -->
+
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         ONGLET 2 : ÉCHANTILLON
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <div class="tab-content" id="tab-sample">
+
+      <div class="two-col" style="gap:24px">
+
+        <!-- Formulaire ajout essieu -->
+        <div class="glass-card">
+          <div class="section-header" style="margin-bottom:16px">
+            <div class="section-title">
+              <div class="section-icon">➕</div>
+              Ajouter des essieux
+            </div>
+          </div>
+
+          <form id="add-essieu-form">
+            <div style="display:flex; flex-direction:column; gap:14px">
+              <div class="form-group">
+                <label for="essieu-nom">Identifiant essieu <span style="color:var(--text-muted)">(optionnel)</span></label>
+                <input type="text" id="essieu-nom" placeholder="Ex : AXL-001 (auto-généré si vide)">
+              </div>
+              <div class="form-group">
+                <label for="essieu-consistance">Consistance de maintenance</label>
+                <select id="essieu-consistance"></select>
+              </div>
+              <div style="display:flex; gap:10px">
+                <button type="submit" class="btn btn-primary" style="flex:1">+ Ajouter cet essieu</button>
+              </div>
+            </div>
+          </form>
+
+          <hr>
+
+          <div style="display:flex; flex-direction:column; gap:10px">
+            <h4>Ajout en lot</h4>
+            <p style="font-size:0.82rem; color:var(--text-muted)">Ajouter plusieurs essieux par consistance en une seule fois.</p>
+            <div style="display:flex; gap:8px">
+              <button class="btn btn-secondary" id="btn-batch-add" style="flex:1">📦 Ajout en lot…</button>
+              <button class="btn btn-danger btn-sm" id="btn-clear-essieux">🗑 Vider</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Liste essieux -->
+        <div class="glass-card">
+          <div class="section-header" style="margin-bottom:16px">
+            <div class="section-title">
+              <div class="section-icon">📋</div>
+              Essieux dans l'échantillon
+              <span class="badge" id="essieux-count-panel">0</span>
+            </div>
+          </div>
+          <p style="font-size:0.8rem; color:var(--text-muted); margin-bottom:12px">
+            ↕ Glissez-déposez pour changer l'ordre initial de traitement.
+          </p>
+
+          <div class="config-list" id="essieux-list" style="max-height:480px; overflow-y:auto"></div>
+        </div>
+
+      </div><!-- /two-col -->
+
+      <!-- Essieux en attente devant les postes -->
+      <div class="glass-card" style="margin-top:24px">
+        <div class="section-header" style="margin-bottom:12px">
+          <div class="section-title">
+            <div class="section-icon">⏳</div>
+            Essieux déjà en attente devant les postes
+          </div>
+          <p style="font-size:0.8rem; color:var(--text-muted); margin-top:4px">
+            Définissez combien d'essieux occupent déjà chaque poste au début de la simulation (hors lot).
+            La durée estimée de blocage est calculée automatiquement.
+          </p>
+        </div>
+        <div id="preloads-section" style="display:flex; flex-direction:column; gap:8px"></div>
+      </div>
+
+    </div><!-- /tab-sample -->
+
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         ONGLET 3 : SIMULATION & RÉSULTATS
+    ═══════════════════════════════════════════════════════════════════ -->
+    <div class="tab-content" id="tab-simulation">
+
+      <!-- Contrôles simulation -->
+      <div class="glass-card section-gap">
+        <div class="section-title" style="margin-bottom:16px">
+          <div class="section-icon">🚀</div>
+          Optimisation du séquençage
+        </div>
+
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end">
+          <div class="opt-param">
+            <label>Algorithme</label>
+            <select id="opt-method" style="width:180px">
+              <option value="neh">NEH (heuristique rapide)</option>
+              <option value="genetic">Algorithme Génétique</option>
+              <option value="exhaustive">Exhaustif (≤10 essieux)</option>
+            </select>
+          </div>
+          <div class="opt-param" id="genetic-params">
+            <label>Taille pop.</label>
+            <input type="number" id="opt-pop-size" value="30" min="5" max="500" style="width:80px">
+          </div>
+          <div class="opt-param" id="genetic-gen-param">
+            <label>Générations</label>
+            <input type="number" id="opt-generations" value="200" min="10" max="5000" style="width:90px">
+          </div>
+          <button class="btn btn-success" id="btn-run-opt" disabled>🚀 Optimiser</button>
+        </div>
+        <div class="progress-text" id="opt-progress-text"></div>
+      </div>
+
+      <!-- Résultats -->
+      <div id="results-section" class="hidden">
+
+        <!-- Export -->
+        <div class="glass-card section-gap" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:14px 20px">
+          <span style="font-size:0.88rem; font-weight:600; color:var(--text-secondary)">📤 Export :</span>
+          <button class="btn btn-secondary btn-sm" id="btn-export-png">🖼 PNG Gantt</button>
+          <button class="btn btn-secondary btn-sm" id="btn-export-pdf">📄 PDF Rapport</button>
+        </div>
+
+        <!-- Zone exportable -->
+        <div id="results-export-area">
+
+          <!-- Résultat optimisé -->
+          <div>
+            <div class="result-label"><span class="label-dot-opt"></span> Séquence optimisée</div>
+            <div class="glass-card section-gap">
+              <div id="stats-opt"></div>
+              <div class="sequence-display" id="sequence-optimized" style="margin:8px 0 12px"></div>
+              <!-- Légende du Gantt -->
+              <div class="gantt-legend" style="display:flex; gap:16px; align-items:center; flex-wrap:wrap; margin:10px 0 14px 0; font-size:0.8rem; color:var(--text-secondary)">
+                <div style="display:flex; align-items:center; gap:6px">
+                  <span class="legend-swatch-work" style="display:inline-block; width:14px; height:14px; border-radius:3px; background:var(--lf-blue-primary, #0284c7)"></span>
+                  <span>Usinage actif</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px">
+                  <span class="legend-swatch-blocking" style="display:inline-block; width:14px; height:14px; border-radius:3px; background:repeating-linear-gradient(45deg, rgba(220, 38, 38, 0.45), rgba(220, 38, 38, 0.45) 3px, rgba(239, 68, 68, 0.7) 3px, rgba(239, 68, 68, 0.7) 6px); border:1px solid rgba(239, 68, 68, 0.8)"></span>
+                  <span>⛔ Machine bloquée (tampon aval saturé)</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px">
+                  <span class="legend-swatch-delai" style="display:inline-block; width:14px; height:14px; border-radius:3px; border:1px dashed rgba(139,92,246,0.6); background:rgba(139,92,246,0.2)"></span>
+                  <span>🚚 Déplacement</span>
+                </div>
+              </div>
+              <!-- Gantt optimisé -->
+              <div class="gantt-container" id="gantt-optimized" style="min-height:200px"></div>
+              <!-- Contrôles animation opt -->
+              <div class="anim-controls" style="margin-top:10px">
+                <button class="btn btn-secondary btn-sm" id="anim-play-opt">▶ Play</button>
+                <button class="btn btn-secondary btn-sm" id="anim-pause-opt">⏸ Pause</button>
+                <button class="btn btn-ghost btn-sm" id="anim-reset-opt">⏮ Reset</button>
+                <select class="speed-select" id="anim-speed-opt" style="width:110px">
+                  <option value="1">× 1 (1 min/s)</option>
+                  <option value="2">× 2</option>
+                  <option value="5" selected>× 5</option>
+                  <option value="10">× 10</option>
+                  <option value="30">× 30</option>
+                </select>
+              </div>
+              <!-- Animation opt -->
+              <div id="anim-optimized" style="margin-top:12px"></div>
+            </div>
+          </div>
+
+        </div><!-- /results-export-area -->
+
+      </div><!-- /results-section -->
+
+    </div><!-- /tab-simulation -->
+
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         ONGLET 4 : RÉGIME STABILISÉ & PLANIFICATION
+    ═══════════════════════════════════════════════════════════════════════ -->
+    <div class="tab-content" id="tab-steady-state">
+      <div class="two-col" style="gap:24px; margin-bottom: 24px">
+        <!-- Configuration des objectifs et arrivées -->
+        <div class="glass-card">
+          <div class="section-header" style="margin-bottom:16px">
+            <div class="section-title">
+              <div class="section-icon">📈</div>
+              Objectifs de Production
+            </div>
+          </div>
+          
+          <form id="steady-state-form">
+            <div style="display:flex; flex-direction:column; gap:14px">
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px">
+                <div class="form-group">
+                  <label for="ss-frequency">Arrivée des lots</label>
+                  <select id="ss-frequency">
+                    <option value="4">Toutes les 4 heures</option>
+                    <option value="8" selected>Toutes les 8 heures (3/jour)</option>
+                    <option value="12">Toutes les 12 heures (2/jour)</option>
+                    <option value="24">Toutes les 24 heures (1/jour)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="ss-start-hour">Début de poste idéal</label>
+                  <input type="time" id="ss-start-hour" value="07:00">
+                </div>
+              </div>
+
+              <div style="display:flex; align-items:center; gap:8px; margin-top:-2px">
+                <input type="checkbox" id="ss-freeze-start" checked style="width:auto; cursor:pointer">
+                <label for="ss-freeze-start" style="font-size:0.8rem; color:var(--text-secondary); cursor:pointer">Figer l'heure de début pour tous les postes</label>
+              </div>
+
+              <div style="display:flex; align-items:center; gap:8px; margin-top:-6px">
+                <input type="checkbox" id="ss-preload-start" style="width:auto; cursor:pointer">
+                <label for="ss-preload-start" style="font-size:0.8rem; color:var(--text-secondary); cursor:pointer">Imposer le démarrage immédiat à chaque poste (préchargement)</label>
+              </div>
+
+              <hr style="margin: 8px 0">
+              <h4>Objectif Journalier (essieux)</h4>
+              <div id="ss-targets-inputs" style="display:flex; flex-direction:column; gap:10px">
+                <!-- Généré dynamiquement en JS -->
+              </div>
+
+              <button type="submit" class="btn btn-primary" style="margin-top:10px">📊 Planifier & Analyser</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Diagnostic et Recommandations -->
+        <div class="glass-card" style="display:flex; flex-direction:column">
+          <div class="section-header" style="margin-bottom:16px">
+            <div class="section-title">
+              <div class="section-icon">🩺</div>
+              Diagnostic de Capacité
+            </div>
+          </div>
+          
+          <div id="ss-diagnostic-alert" class="empty-state" style="flex:1; display:flex; align-items:center; justify-content:center">
+            Saisissez vos objectifs et lancez l'analyse pour afficher le diagnostic de stabilité.
+          </div>
+        </div>
+      </div>
+
+      <!-- Résultats de Planification (masqués par défaut) -->
+      <div id="ss-results-section" class="hidden">
+        <!-- Stats Grid de Planification -->
+        <div class="stats-grid section-gap" id="ss-stats-grid"></div>
+
+        <!-- Ordonnancement & Plages Horaires -->
+        <div class="two-col section-gap" style="gap:24px">
+          <!-- Ordonnancement idéal -->
+          <div class="glass-card">
+            <div class="section-header" style="margin-bottom:12px">
+              <div class="section-title">
+                <div class="section-icon">⛓️</div>
+                Séquencement Idéal (Cycle)
+              </div>
+            </div>
+            <p style="font-size:0.8rem; color:var(--text-muted); margin-bottom:14px">
+              Ordre optimal de passage des essieux au sein du lot quotidien pour minimiser le makespan total.
+            </p>
+            <div class="sequence-display" id="ss-sequence-display"></div>
+          </div>
+
+          <!-- Plages horaires recommandées -->
+          <div class="glass-card">
+            <div class="section-header" style="margin-bottom:12px">
+              <div class="section-title">
+                <div class="section-icon">⏰</div>
+                Plages Horaires Idéales
+              </div>
+            </div>
+            <p style="font-size:0.8rem; color:var(--text-muted); margin-bottom:14px">
+              Heures d'ouverture optimales recommandées par poste de travail pour traiter le lot du jour sans temps mort.
+            </p>
+            <div id="ss-recommended-hours" style="display:flex; flex-direction:column; gap:8px"></div>
+          </div>
+        </div>
+
+        <!-- Gantt du cycle quotidien idéal -->
+        <div class="glass-card section-gap">
+          <div class="section-title" style="margin-bottom:16px">
+            <div class="section-icon">📅</div>
+            Gantt du Cycle Quotidien Idéal
+          </div>
+          <!-- Légende du Gantt -->
+          <div class="gantt-legend" style="display:flex; gap:16px; align-items:center; flex-wrap:wrap; margin-bottom:12px; font-size:0.8rem; color:var(--text-secondary)">
+            <div style="display:flex; align-items:center; gap:6px">
+              <span class="legend-swatch-work" style="display:inline-block; width:14px; height:14px; border-radius:3px; background:var(--lf-blue-primary, #0284c7)"></span>
+              <span>Usinage actif</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px">
+              <span class="legend-swatch-blocking" style="display:inline-block; width:14px; height:14px; border-radius:3px; background:repeating-linear-gradient(45deg, rgba(220, 38, 38, 0.45), rgba(220, 38, 38, 0.45) 3px, rgba(239, 68, 68, 0.7) 3px, rgba(239, 68, 68, 0.7) 6px); border:1px solid rgba(239, 68, 68, 0.8)"></span>
+              <span>⛔ Machine bloquée (tampon aval saturé)</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px">
+              <span class="legend-swatch-delai" style="display:inline-block; width:14px; height:14px; border-radius:3px; border:1px dashed rgba(139,92,246,0.6); background:rgba(139,92,246,0.2)"></span>
+              <span>🚚 Déplacement</span>
+            </div>
+          </div>
+          <div class="gantt-container" id="gantt-steady-state" style="min-height:200px"></div>
+        </div>
+
+        <!-- Saturation et Simulation 5 jours -->
+        <div class="glass-card section-gap">
+          <div class="section-header" style="margin-bottom:16px">
+            <div class="section-title">
+              <div class="section-icon">🔄</div>
+              Simulation Multi-jours (Flux sur 5 Jours)
+            </div>
+          </div>
+          <p style="font-size:0.82rem; color:var(--text-muted); margin-bottom:14px">
+            Simulation dynamique du comportement de l'atelier sur 5 jours consécutifs avec arrivées des lots échelonnées et les **horaires d'ouverture réels des postes actuels**.
+          </p>
+          <div style="overflow-x:auto">
+            <table class="ss-table">
+              <thead>
+                <tr>
+                  <th>Poste de Travail</th>
+                  <th>Capacité dispo. (5j)</th>
+                  <th>Charge de travail (5j)</th>
+                  <th>Taux de saturation</th>
+                  <th>Statut du poste</th>
+                </tr>
+              </thead>
+              <tbody id="ss-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div><!-- /tab-steady-state -->
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         ONGLET 5 : MIX PRODUIT IDÉAL
+    ═══════════════════════════════════════════════════════════════════ -->
+    <div class="tab-content" id="tab-ideal-mix">
+      <div class="section-toolbar" style="margin-bottom:16px; display:flex; justify-content:space-between; align-items:center;">
+        <div>
+          <h2 style="font-size:1.25rem; font-weight:700; color:var(--text-primary); margin-bottom:4px;">🎯 Mix Produit Idéal selon la Configuration des Postes</h2>
+          <p style="font-size:0.85rem; color:var(--text-secondary);">Détermine la combinaison d'essieux maximisant le débit journalier en fonction des horaires et machines des postes.</p>
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button class="btn btn-primary" id="btn-calculate-ideal-mix">⚡ Recalculer le Mix</button>
+        </div>
+      </div>
+
+      <div class="config-grid" style="grid-template-columns: 1fr 1fr 1.2fr; gap:16px;">
+        <!-- Panneau 1 : Quotas et Contraintes -->
+        <div class="glass-card">
+          <div class="section-header">
+            <div class="section-title"><div class="section-icon">📋</div> Quotas par Consistance</div>
+          </div>
+          <p style="font-size:0.8rem; color:var(--text-muted); margin-bottom:12px;">Définissez les quotas minimaux obligatoires (carnet de commandes) ou plafonds maximaux :</p>
+          <div id="ideal-mix-constraints-list" class="config-list"></div>
+        </div>
+
+        <!-- Panneau 2 : Synthèse du Mix Idéal -->
+        <div class="glass-card" style="display:flex; flex-direction:column;">
+          <div class="section-header">
+            <div class="section-title"><div class="section-icon">🏆</div> Mix Idéal Recommandé</div>
+          </div>
+          
+          <div id="ideal-mix-kpi-card" style="text-align:center; padding:16px; background:rgba(34,197,94,0.08); border:1px solid rgba(34,197,94,0.25); border-radius:var(--radius-md); margin-bottom:16px;">
+            <div style="font-size:2.2rem; font-weight:800; color:var(--success);" id="ideal-mix-total-qty">0</div>
+            <div style="font-size:0.85rem; color:var(--text-secondary); font-weight:600;">essieux / jour au débit maximal</div>
+          </div>
+
+          <div id="ideal-mix-breakdown-list" style="flex:1; display:flex; flex-direction:column; gap:8px; margin-bottom:16px;"></div>
+
+          <button class="btn btn-success" id="btn-apply-and-simulate-mix" style="width:100%; justify-content:center; padding:10px 16px; font-weight:700;">
+            ▶️ Appliquer & Simuler dans le Gantt
+          </button>
+        </div>
+
+        <!-- Panneau 3 : Diagnostic Postes & Goulot -->
+        <div class="glass-card">
+          <div class="section-header">
+            <div class="section-title"><div class="section-icon">🏭</div> Taux de Charge & Goulot</div>
+          </div>
+          <div id="ideal-mix-bottleneck-alert" style="margin-bottom:14px;"></div>
+          <div id="ideal-mix-postes-load-list" style="display:flex; flex-direction:column; gap:10px;"></div>
+        </div>
+      </div>
+    </div>
+
+  </main>
+</div><!-- /app-container -->
+
+<!-- Toast container -->
+<div id="toast-container"></div>
+
+<!-- Scripts (ordre important) -->
+<script src="js/config.js"></script>
+<script src="js/simulator.js"></script>
+<script src="js/optimizer.js"></script>
+<script src="js/gantt.js"></script>
+<script src="js/animation.js"></script>
+<script src="js/export.js"></script>
+<script src="js/steadystate.js"></script>
+<script src="js/idealmix.js"></script>
+<script src="js/app.js"></script>
+
+<script>
+  // Synchroniser le compteur d'essieux dans les deux badges
+  const originalRender = App.prototype._renderEssieuxList;
+  document.addEventListener('DOMContentLoaded', () => {
+    // Afficher/masquer les params génétiques selon l'algo choisi
+    const methodSel = document.getElementById('opt-method');
+    const geneticParams = document.getElementById('genetic-params');
+    const geneticGenParam = document.getElementById('genetic-gen-param');
+    if (methodSel) {
+      const toggleParams = () => {
+        const isGenetic = methodSel.value === 'genetic';
+        if (geneticParams) geneticParams.style.display = isGenetic ? '' : 'none';
+        if (geneticGenParam) geneticGenParam.style.display = isGenetic ? '' : 'none';
+      };
+      methodSel.addEventListener('change', toggleParams);
+      toggleParams();
+    }
+  });
+
+  // Patch pour mettre à jour le badge de l'onglet
+  const _origRender = App.prototype._renderEssieuxList;
+  App.prototype._renderEssieuxList = function() {
+    _origRender.call(this);
+    const badges = document.querySelectorAll('#essieux-count, #essieux-count-panel');
+    badges.forEach(b => b.textContent = this.essieux.length);
+  };
+</script>
+</body>
+</html>

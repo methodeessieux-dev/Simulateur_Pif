@@ -1,0 +1,265 @@
+{
+  "postes": [
+    {
+      "id": "p1",
+      "nom": "Démontage",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": null
+    },
+    {
+      "id": "p_1781079394724_nuxml",
+      "nom": "Décalage",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": 4
+    },
+    {
+      "id": "p_1781079406110_qd091",
+      "nom": "Grenaillage",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": 4
+    },
+    {
+      "id": "p_1781079428319_2zggh",
+      "nom": "Mesures automatisées",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": null
+    },
+    {
+      "id": "p_1781079440085_09rcb",
+      "nom": "Expertise",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": null
+    },
+    {
+      "id": "p2",
+      "nom": "Contrôle / CND",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": null
+    },
+    {
+      "id": "p_1781079461731_dxw3q",
+      "nom": "Reprofilage",
+      "emplacements": 2,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": null
+    },
+    {
+      "id": "p_1781080038265_rwugz",
+      "nom": "Recalage",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": null
+    },
+    {
+      "id": "p3",
+      "nom": "Remontage",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "13:15",
+      "capaciteTampon": null
+    },
+    {
+      "id": "p4",
+      "nom": "Peinture / Finition",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": null
+    },
+    {
+      "id": "p_1781090542034_2j0li",
+      "nom": "Peinture / Retouche",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": null
+    },
+    {
+      "id": "p_1781080198403_jhggh",
+      "nom": "Séchage",
+      "emplacements": 4,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": 2
+    },
+    {
+      "id": "p_1781080251424_qea93",
+      "nom": "Marquage",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "21:15",
+      "capaciteTampon": null
+    },
+    {
+      "id": "p_1781079861219_5beqc",
+      "nom": "Contrôle final",
+      "emplacements": 1,
+      "openStart": "06:00",
+      "openEnd": "13:15",
+      "capaciteTampon": null
+    }
+  ],
+  "consistances": [
+    {
+      "id": "c_1781079722597_vbbaz",
+      "nom": "IS1",
+      "couleur": "#3b82f6",
+      "operations": [
+        {
+          "id": "op_1781079761276_9cuwa",
+          "posteId": "p1",
+          "nom": "Démontage",
+          "duree": 5,
+          "delai": 0
+        },
+        {
+          "id": "op_1781079812142_1rg8p",
+          "posteId": "p_1781079428319_2zggh",
+          "nom": "Mesures automatisées",
+          "duree": 7,
+          "delai": 0
+        },
+        {
+          "id": "op_1781079820116_o81g2",
+          "posteId": "p_1781079461731_dxw3q",
+          "nom": "Reprofilage",
+          "duree": 30,
+          "delai": 0
+        },
+        {
+          "id": "op_1781082182285_46aju",
+          "posteId": "p_1781079440085_09rcb",
+          "nom": "Expertise",
+          "duree": 11,
+          "delai": 0
+        },
+        {
+          "id": "op_1781079840551_ecb80",
+          "posteId": "p3",
+          "nom": "Remontage",
+          "duree": 5,
+          "delai": 0
+        },
+        {
+          "id": "op_1781090570025_bht7n",
+          "posteId": "p_1781090542034_2j0li",
+          "nom": "Peinture / Retouche",
+          "duree": 14,
+          "delai": 0
+        },
+        {
+          "id": "op_1781079883698_pe25n",
+          "posteId": "p_1781079861219_5beqc",
+          "nom": "Contrôle final",
+          "duree": 6,
+          "delai": 0
+        }
+      ]
+    },
+    {
+      "id": "c_1781079903565_2fmbs",
+      "nom": "IS2",
+      "couleur": "#f500c8",
+      "operations": [
+        {
+          "id": "op_1781079928090_snmz9",
+          "posteId": "p1",
+          "nom": "Démontage",
+          "duree": 11,
+          "delai": 0
+        },
+        {
+          "id": "op_1781079935912_bwxre",
+          "posteId": "p_1781079394724_nuxml",
+          "nom": "Décalage",
+          "duree": 8,
+          "delai": 0
+        },
+        {
+          "id": "op_1781079945783_nbjjp",
+          "posteId": "p_1781079406110_qd091",
+          "nom": "Grenaillage",
+          "duree": 31,
+          "delai": 0
+        },
+        {
+          "id": "op_1781079977781_fsfvj",
+          "posteId": "p_1781079428319_2zggh",
+          "nom": "Mesures automatisées",
+          "duree": 8,
+          "delai": 0
+        },
+        {
+          "id": "op_1781079987600_aam58",
+          "posteId": "p_1781079440085_09rcb",
+          "nom": "Expertise",
+          "duree": 11,
+          "delai": 0
+        },
+        {
+          "id": "op_1781080002174_6bl7y",
+          "posteId": "p_1781079461731_dxw3q",
+          "nom": "Reprofilage",
+          "duree": 30,
+          "delai": 0
+        },
+        {
+          "id": "op_1781080082309_ct3m0",
+          "posteId": "p_1781080038265_rwugz",
+          "nom": "Recalage",
+          "duree": 16,
+          "delai": 0
+        },
+        {
+          "id": "op_1781080185795_fr0fy",
+          "posteId": "p4",
+          "nom": "Peinture / Finition",
+          "duree": 18,
+          "delai": 0
+        },
+        {
+          "id": "op_1781080220146_4aqqs",
+          "posteId": "p_1781080198403_jhggh",
+          "nom": "Séchage",
+          "duree": 30,
+          "delai": 0
+        },
+        {
+          "id": "op_1781080268994_e47i0",
+          "posteId": "p_1781080251424_qea93",
+          "nom": "Marquage",
+          "duree": 10,
+          "delai": 0
+        },
+        {
+          "id": "op_1781080101557_1z1dw",
+          "posteId": "p3",
+          "nom": "Remontage",
+          "duree": 27,
+          "delai": 0
+        },
+        {
+          "id": "op_1781080279710_nucmv",
+          "posteId": "p_1781079861219_5beqc",
+          "nom": "Contrôle final",
+          "duree": 10,
+          "delai": 0
+        }
+      ]
+    }
+  ]
+}

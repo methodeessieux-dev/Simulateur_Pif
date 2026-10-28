@@ -1,0 +1,311 @@
+"""
+tests/test_engines.py — Tests unitaires des moteurs Python (Simulator, Optimizer, SteadyStatePlanner)
+"""
+
+from backend.simulator import simulator, parse_time_to_minutes, add_active_minutes
+from backend.optimizer import optimizer
+from backend.steadystate import steady_state_planner
+
+
+SAMPLE_POSTES = [
+    {"id": "p1", "nom": "Démontage", "emplacements": 1, "openStart": "06:00", "openEnd": "13:15"},
+    {"id": "p2", "nom": "Reprofilage", "emplacements": 2, "openStart": "06:00", "openEnd": "13:15"},
+]
+
+SAMPLE_CONSISTANCES = [
+    {
+        "id": "c1",
+        "nom": "IS1",
+        "couleur": "#3b82f6",
+        "operations": [
+            {"id": "op1", "posteId": "p1", "nom": "Démontage", "duree": 10, "delai": 0},
+            {"id": "op2", "posteId": "p2", "nom": "Reprofilage", "duree": 30, "delai": 5},
+        ],
+    },
+    {
+        "id": "c2",
+        "nom": "IS2",
+        "couleur": "#f500c8",
+        "operations": [
+            {"id": "op3", "posteId": "p1", "nom": "Démontage long", "duree": 20, "delai": 0},
+            {"id": "op4", "posteId": "p2", "nom": "Reprofilage long", "duree": 40, "delai": 5},
+        ],
+    },
+]
+
+
+def test_time_helpers():
+    assert parse_time_to_minutes("06:00") == 360
+    assert parse_time_to_minutes("23:59") == 1440
+    # Début à 0, fenêtre 06:00 (360) - 13:15 (795), durée 15 min -> fin à 375
+    assert add_active_minutes(0, 15, 360, 795) == 375
+
+
+def test_simulator_with_preloads():
+    essieux = [
+        {"id": "e1", "nom": "IS1-01", "consistanceId": "c1"},
+        {"id": "e2", "nom": "IS2-01", "consistanceId": "c2"},
+    ]
+    preloads = {"p1": {"c1": 1}}
+    res = simulator.simulate(essieux, SAMPLE_POSTES, SAMPLE_CONSISTANCES, preloads)
+    assert res["makespan"] > 0
+    assert len(res["tasks"]) == 5  # 1 preload + 2*2 opérations
+    assert res["stats"]["nbEssieux"] == 2
+
+
+def test_optimizer_methods():
+    essieux = [
+        {"id": "e1", "nom": "IS1-01", "consistanceId": "c1"},
+        {"id": "e2", "nom": "IS2-01", "consistanceId": "c2"},
+        {"id": "e3", "nom": "IS1-02", "consistanceId": "c1"},
+    ]
+    res_neh = optimizer.optimize("neh", essieux, SAMPLE_POSTES, SAMPLE_CONSISTANCES)
+    res_exh = optimizer.optimize("exhaustive", essieux, SAMPLE_POSTES, SAMPLE_CONSISTANCES)
+    res_gen = optimizer.optimize("genetic", essieux, SAMPLE_POSTES, SAMPLE_CONSISTANCES, {"popSize": 10, "generations": 20})
+
+    assert len(res_neh["sequence"]) == 3
+    assert res_exh["makespan"] <= res_neh["makespan"]
+    assert res_gen["makespan"] > 0
+
+
+def test_steady_state_planner():
+    targets = {"c1": 2, "c2": 1}
+    daily_mix = steady_state_planner.generate_daily_mix(targets, SAMPLE_CONSISTANCES)
+    assert len(daily_mix) == 3
+
+    opt_res = steady_state_planner.optimize_daily_sequence(daily_mix, SAMPLE_POSTES, SAMPLE_CONSISTANCES)
+    assert len(opt_res["sequence"]) == 3
+
+    hours_res = steady_state_planner.calculate_ideal_hours(
+        opt_res["sequence"], SAMPLE_POSTES, SAMPLE_CONSISTANCES, "07:00", True, True, targets
+    )
+    assert "p1" in hours_res["postesHours"]
+    assert hours_res["postesHours"]["p1"]["active"] is True
+
+    multi_res = steady_state_planner.simulate_multi_day(targets, 8, SAMPLE_POSTES, SAMPLE_CONSISTANCES, 5, False)
+    assert multi_res["totalAxlesSimulated"] == 15
+    assert "p1" in multi_res["saturationByPoste"]
+
+
+def test_simulator_blocking_with_zero_buffer():
+    # 2 postes : p1 (durée 10), p2 (durée 50). p2 a capaciteTampon = 0.
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "Op1", "duree": 10, "delai": 0},
+                {"id": "o2", "posteId": "p2", "nom": "Op2", "duree": 50, "delai": 0},
+            ],
+        }
+    ]
+    essieux = [
+        {"id": "e1", "nom": "E1", "consistanceId": "c1"},
+        {"id": "e2", "nom": "E2", "consistanceId": "c1"},
+    ]
+    res = simulator.simulate(essieux, postes, consistances)
+    # E1 fait p1 de 0 à 10, puis p2 de 10 à 60.
+    # E2 arrive sur p1 et s'usine de 10 à 20.
+    # A t=20, E2 a fini p1 mais p2 est occupé jusqu'à t=60 et p2 n'a AUCUN tampon (capaciteTampon = 0).
+    # Donc E2 reste bloqué sur p1 de t=20 à t=60 (blocage = 40 min) !
+    task_e2_p1 = next(t for t in res["tasks"] if t["essieuxId"] == "e2" and t["posteId"] == "p1")
+    assert task_e2_p1["end"] == 20
+    assert task_e2_p1["departure"] == 60
+    assert task_e2_p1["blocage"] == 40
+    assert res["makespan"] == 110  # E2 fait p2 de 60 à 110
+    assert res["stats"]["totalBlocage"] == 40
+    assert res["stats"]["avgBlocage"] == 20
+    assert "dureeBlocage" in res["stats"]["occupationByPoste"]["p1"]
+    assert res["stats"]["occupationByPoste"]["p1"]["dureeBlocage"] == 40
+
+
+def test_simulator_with_finite_buffer():
+    # 2 postes : p1 (durée 10), p2 (durée 50). p2 a capaciteTampon = 1.
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "capaciteTampon": 1, "openStart": "00:00", "openEnd": "23:59"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "Op1", "duree": 10, "delai": 0},
+                {"id": "o2", "posteId": "p2", "nom": "Op2", "duree": 50, "delai": 0},
+            ],
+        }
+    ]
+    essieux = [
+        {"id": "e1", "nom": "E1", "consistanceId": "c1"},
+        {"id": "e2", "nom": "E2", "consistanceId": "c1"},
+        {"id": "e3", "nom": "E3", "consistanceId": "c1"},
+    ]
+    res = simulator.simulate(essieux, postes, consistances)
+    # E1: p1 [0, 10], p2 [10, 60] (departure 10, blocage 0)
+    # E2: p1 [10, 20]. A t=20, p2 est occupé par E1 jusqu'à 60, mais tampon p2 (capacité 1) est libre !
+    #     Donc E2 part de p1 à 20 (departure 20, blocage 0).
+    #     E2 attend dans le tampon de p2 de 20 à 60 (attenteTampon = 40).
+    #     E2 s'usine sur p2 de 60 à 110.
+    # E3: p1 [20, 30]. A t=30, p2 est occupé par E1, et le tampon de p2 est occupé par E2 (qui n'en sort qu'à 60).
+    #     Le tampon de p2 est donc saturé de 20 à 60 !
+    #     E3 reste bloqué sur p1 de 30 à 60 (blocage = 30 min).
+    #     A t=60, E2 commence sur p2 et libère le tampon. E3 quitte p1 à 60 (departure 60).
+    #     E3 attend dans le tampon de p2 de 60 à 110 (attenteTampon = 50).
+    #     E3 s'usine sur p2 de 110 à 160.
+    task_e2_p1 = next(t for t in res["tasks"] if t["essieuxId"] == "e2" and t["posteId"] == "p1")
+    assert task_e2_p1["departure"] == 20
+    assert task_e2_p1["blocage"] == 0
+
+    task_e2_p2 = next(t for t in res["tasks"] if t["essieuxId"] == "e2" and t["posteId"] == "p2")
+    assert task_e2_p2["attenteTampon"] == 40
+    assert task_e2_p2["start"] == 60
+
+    task_e3_p1 = next(t for t in res["tasks"] if t["essieuxId"] == "e3" and t["posteId"] == "p1")
+    assert task_e3_p1["end"] == 30
+    assert task_e3_p1["departure"] == 60
+    assert task_e3_p1["blocage"] == 30
+
+    task_e3_p2 = next(t for t in res["tasks"] if t["essieuxId"] == "e3" and t["posteId"] == "p2")
+    assert task_e3_p2["attenteTampon"] == 50
+    assert task_e3_p2["start"] == 110
+
+    assert res["makespan"] == 160
+    assert res["stats"]["totalBlocage"] == 30
+
+
+def test_retrocompatibilite_tampon_none():
+    # Si capaciteTampon est None ou non défini, tampon infini -> aucun blocage sur machine amont
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "00:00", "openEnd": "23:59"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "Op1", "duree": 10, "delai": 0},
+                {"id": "o2", "posteId": "p2", "nom": "Op2", "duree": 50, "delai": 0},
+            ],
+        }
+    ]
+    essieux = [
+        {"id": "e1", "nom": "E1", "consistanceId": "c1"},
+        {"id": "e2", "nom": "E2", "consistanceId": "c1"},
+    ]
+    res = simulator.simulate(essieux, postes, consistances)
+    task_e2_p1 = next(t for t in res["tasks"] if t["essieuxId"] == "e2" and t["posteId"] == "p1")
+    assert task_e2_p1["end"] == 20
+    assert task_e2_p1["departure"] == 20
+    assert task_e2_p1["blocage"] == 0
+    assert res["stats"]["totalBlocage"] == 0
+
+
+def test_optimizer_avoids_blocking():
+    # --- Cas 1 : 2 essieux (spécification du plan d'implémentation) ---
+    postes_2 = [
+        {"id": "p1", "nom": "P1", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p2", "nom": "P2", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+    ]
+    consistances_2 = [
+        {
+            "id": "c_slow_fast",
+            "nom": "SlowFast",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "O1", "duree": 50, "delai": 0},
+                {"id": "o2", "posteId": "p2", "nom": "O2", "duree": 10, "delai": 0},
+            ],
+        },
+        {
+            "id": "c_fast_slow",
+            "nom": "FastSlow",
+            "operations": [
+                {"id": "o3", "posteId": "p1", "nom": "O3", "duree": 10, "delai": 0},
+                {"id": "o4", "posteId": "p2", "nom": "O4", "duree": 50, "delai": 0},
+            ],
+        },
+    ]
+    essieux_2 = [
+        {"id": "e1", "nom": "FastSlow", "consistanceId": "c_fast_slow"},
+        {"id": "e2", "nom": "SlowFast", "consistanceId": "c_slow_fast"},
+    ]
+    res_opt_2 = optimizer.optimize("exhaustive", essieux_2, postes_2, consistances_2)
+    assert res_opt_2["makespan"] <= 110
+    assert res_opt_2["makespan"] == 70
+
+    # --- Cas 2 : 3 essieux avec blocage effectif et test des 3 moteurs (Exhaustive, NEH, Genetic) ---
+    # 3 essieux sur 2 postes à capacité tampon nulle (capaciteTampon = 0)
+    postes = [
+        {"id": "p1", "nom": "P1", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p2", "nom": "P2", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+    ]
+    consistances = [
+        {
+            "id": "c_fast_slow",
+            "nom": "FastSlow",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "O1", "duree": 10, "delai": 0},
+                {"id": "o2", "posteId": "p2", "nom": "O2", "duree": 60, "delai": 0},
+            ],
+        },
+        {
+            "id": "c_fast_fast",
+            "nom": "FastFast",
+            "operations": [
+                {"id": "o3", "posteId": "p1", "nom": "O3", "duree": 10, "delai": 0},
+                {"id": "o4", "posteId": "p2", "nom": "O4", "duree": 10, "delai": 0},
+            ],
+        },
+        {
+            "id": "c_slow_fast",
+            "nom": "SlowFast",
+            "operations": [
+                {"id": "o5", "posteId": "p1", "nom": "O5", "duree": 60, "delai": 0},
+                {"id": "o6", "posteId": "p2", "nom": "O6", "duree": 10, "delai": 0},
+            ],
+        },
+    ]
+    e_fs = {"id": "e_fs", "nom": "FastSlow", "consistanceId": "c_fast_slow"}
+    e_ff = {"id": "e_ff", "nom": "FastFast", "consistanceId": "c_fast_fast"}
+    e_sf = {"id": "e_sf", "nom": "SlowFast", "consistanceId": "c_slow_fast"}
+    essieux = [e_fs, e_ff, e_sf]
+
+    # Séquence sous-optimale [FastSlow, FastFast, SlowFast] :
+    # e_fs : p1 [0, 10], p2 [10, 70]
+    # e_ff : p1 [10, 20]. A t=20, p2 est occupé par e_fs jusqu'à 70 et tampon = 0 -> e_ff bloqué sur p1 de 20 à 70 !
+    # e_sf : ne peut commencer p1 qu'à 70 -> makespan = 140, blocage = 50 min.
+    sim_bad = simulator.simulate([e_fs, e_ff, e_sf], postes, consistances)
+    assert sim_bad["makespan"] == 140
+    assert sim_bad["stats"]["totalBlocage"] == 50
+
+    # Séquence optimale [FastFast, FastSlow, SlowFast] :
+    # e_ff : p1 [0, 10], p2 [10, 20]
+    # e_fs : p1 [10, 20], p2 [20, 80]
+    # e_sf : p1 [20, 80], p2 [80, 90]
+    # Aucun blocage, makespan = 90 (gain de 50 min par rapport à la mauvaise séquence !)
+    sim_good = simulator.simulate([e_ff, e_fs, e_sf], postes, consistances)
+    assert sim_good["makespan"] == 90
+    assert sim_good["stats"]["totalBlocage"] == 0
+
+    # 1. Optimiseur Exhaustif : doit trouver une séquence optimale à makespan 90 sans blocage
+    res_exh = optimizer.optimize("exhaustive", essieux, postes, consistances)
+    assert res_exh["makespan"] == 90
+    sim_opt_exh = simulator.simulate(res_exh["sequence"], postes, consistances)
+    assert sim_opt_exh["makespan"] == 90
+    assert sim_opt_exh["stats"]["totalBlocage"] == 0
+
+    # 2. Optimiseur NEH : insère les essieux en évaluant l'impact des blocages et trouve le makespan optimal
+    res_neh = optimizer.optimize("neh", essieux, postes, consistances)
+    assert res_neh["makespan"] == 90
+    sim_opt_neh = simulator.simulate(res_neh["sequence"], postes, consistances)
+    assert sim_opt_neh["stats"]["totalBlocage"] == 0
+
+    # 3. Optimiseur Génétique : doit également converger vers le makespan optimal (90)
+    res_gen = optimizer.optimize("genetic", essieux, postes, consistances, {"popSize": 20, "generations": 50})
+    assert res_gen["makespan"] == 90
+
+
