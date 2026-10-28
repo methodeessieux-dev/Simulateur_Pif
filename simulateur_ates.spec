@@ -22,6 +22,7 @@ a = Analysis(
         'backend.simulator',
         'backend.optimizer',
         'backend.steadystate',
+        'backend.idealmix',
     ],
     hookspath=[],
     hooksconfig={},
