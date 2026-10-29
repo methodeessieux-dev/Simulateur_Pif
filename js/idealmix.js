@@ -31,6 +31,19 @@ class IdealMixOptimizer {
     }
   }
 
+  _getSteadyStatePlanner() {
+    if (typeof window !== 'undefined' && window.steadyStatePlanner) return window.steadyStatePlanner;
+    if (typeof window !== 'undefined' && window.SteadyStatePlanner) return new window.SteadyStatePlanner();
+    if (typeof global !== 'undefined' && global.steadyStatePlanner) return global.steadyStatePlanner;
+    if (typeof steadyStatePlanner !== 'undefined') return steadyStatePlanner;
+    try {
+      const { SteadyStatePlanner: SSP } = require('./steadystate.js');
+      return new SSP();
+    } catch (e) {
+      return null;
+    }
+  }
+
   parseTimeToMinutes(str) {
     if (!str) return 0;
     if (str === '24:00') return 1440;
@@ -715,6 +728,7 @@ class IdealMixOptimizer {
     const activePostes = Object.keys(caps24h).filter(pid => caps24h[pid].totalMinutes > 0);
     let bestCand = null;
     const sim = this.getSimulator();
+    const ssPlanner = this._getSteadyStatePlanner();
 
     const hasTargetRatios = Boolean(
       targetRatios && consIds.some(cid => parseFloat(targetRatios[cid] || 0) > 0)
@@ -741,7 +755,7 @@ class IdealMixOptimizer {
       const staticLimits = activePostes
         .filter(pid => avgDuree[pid] > 0)
         .map(pid => Math.floor(caps24h[pid].totalMinutes / avgDuree[pid]));
-      staticLimits.push(50);
+      staticLimits.push(100);
       const maxNStatic = Math.min(...staticLimits);
 
       const sumMaxBounds = Object.values(maxBounds).reduce((a, b) => a + b, 0);
@@ -749,7 +763,7 @@ class IdealMixOptimizer {
       const maxN = Math.min(maxNStatic, sumMaxBounds);
       const minN = Math.max(1, sumMinBounds);
 
-      // Recherche calibrée par simulation (du plus grand N au plus petit)
+      // Recherche calibrée par simulation multi-jours amorcée (du plus grand N au plus petit)
       for (let n = maxN; n >= minN; n--) {
         const floored = {};
         let flooredSum = 0;
@@ -777,14 +791,22 @@ class IdealMixOptimizer {
         });
         if (exceedsCap) continue;
 
-        const seq = this.buildHeijunkaSequence(candMix, consistances, postes, arrivalMins);
-        const simRes = sim.simulate(seq, postes, consistances);
-        const ms = simRes.makespan;
-        const blk = simRes.stats?.totalBlocage || 0;
+        if (ssPlanner && typeof ssPlanner.simulateMultiDay === 'function') {
+          const simResMulti = ssPlanner.simulateMultiDay(candMix, 24, postes, consistances, 3);
+          if (simResMulti && simResMulti.isStable) {
+            bestCand = candMix;
+            break;
+          }
+        } else {
+          const seq = this.buildHeijunkaSequence(candMix, consistances, postes, arrivalMins);
+          const simRes = sim.simulate(seq, postes, consistances);
+          const ms = simRes.makespan;
+          const blk = simRes.stats?.totalBlocage || 0;
 
-        if (ms <= arrivalMins + 1440 && blk <= 20) {
-          bestCand = candMix;
-          break;
+          if (ms <= arrivalMins + 1440 && blk <= 20) {
+            bestCand = candMix;
+            break;
+          }
         }
       }
     } else {
@@ -799,10 +821,20 @@ class IdealMixOptimizer {
       const candidates = [];
       if (consIds.length === 2) {
         const [c1Id, c2Id] = consIds;
-        const q1Limit = Math.min(maxBounds[c1Id] + 1, 35);
-        const q2Limit = Math.min(maxBounds[c2Id] + 1, 35);
-        for (let q1 = baseMins[c1Id]; q1 < q1Limit; q1++) {
-          for (let q2 = baseMins[c2Id]; q2 < q2Limit; q2++) {
+        const c1Limits = activePostes
+          .filter(pid => (loads[c1Id]?.[pid] || 0.0) > 0)
+          .map(pid => Math.floor(caps24h[pid].totalMinutes / loads[c1Id][pid]));
+        c1Limits.push(50);
+        const q1Max = Math.min(maxBounds[c1Id], Math.max(...c1Limits));
+
+        const c2Limits = activePostes
+          .filter(pid => (loads[c2Id]?.[pid] || 0.0) > 0)
+          .map(pid => Math.floor(caps24h[pid].totalMinutes / loads[c2Id][pid]));
+        c2Limits.push(50);
+        const q2Max = Math.min(maxBounds[c2Id], Math.max(...c2Limits));
+
+        for (let q1 = baseMins[c1Id]; q1 <= q1Max; q1++) {
+          for (let q2 = baseMins[c2Id]; q2 <= q2Max; q2++) {
             const cand = { [c1Id]: q1, [c2Id]: q2 };
             let exceeds = false;
             let phi = 0;
@@ -822,8 +854,13 @@ class IdealMixOptimizer {
         }
       } else if (consIds.length === 1) {
         const cid = consIds[0];
-        const qLimit = Math.min(maxBounds[cid] + 1, 50);
-        for (let q = baseMins[cid]; q < qLimit; q++) {
+        const cLimits = activePostes
+          .filter(pid => (loads[cid]?.[pid] || 0.0) > 0)
+          .map(pid => Math.floor(caps24h[pid].totalMinutes / loads[cid][pid]));
+        cLimits.push(50);
+        const qMax = Math.min(maxBounds[cid], Math.max(...cLimits));
+
+        for (let q = baseMins[cid]; q <= qMax; q++) {
           const cand = { [cid]: q };
           let exceeds = false;
           let phi = 0;
@@ -846,13 +883,21 @@ class IdealMixOptimizer {
 
       candidates.sort((a, b) => b.phi - a.phi);
       for (const item of candidates) {
-        const seq = this.buildHeijunkaSequence(item.cand, consistances, postes, arrivalMins);
-        const simRes = sim.simulate(seq, postes, consistances);
-        const ms = simRes.makespan;
-        const blk = simRes.stats?.totalBlocage || 0;
-        if (ms <= arrivalMins + 1440 && blk <= 20) {
-          bestCand = item.cand;
-          break;
+        if (ssPlanner && typeof ssPlanner.simulateMultiDay === 'function') {
+          const simResMulti = ssPlanner.simulateMultiDay(item.cand, 24, postes, consistances, 3);
+          if (simResMulti && simResMulti.isStable) {
+            bestCand = item.cand;
+            break;
+          }
+        } else {
+          const seq = this.buildHeijunkaSequence(item.cand, consistances, postes, arrivalMins);
+          const simRes = sim.simulate(seq, postes, consistances);
+          const ms = simRes.makespan;
+          const blk = simRes.stats?.totalBlocage || 0;
+          if (ms <= arrivalMins + 1440 && blk <= 20) {
+            bestCand = item.cand;
+            break;
+          }
         }
       }
     }
@@ -900,9 +945,20 @@ class IdealMixOptimizer {
       );
     }
 
-    const stable = (realMs <= arrivalMins + 1440)
-      && (totalBlocage <= 20)
-      && activePostes.every(pid => (rates[pid] || 0) <= 100.0);
+    let stable = false;
+    if (ssPlanner && typeof ssPlanner.simulateMultiDay === 'function') {
+      const simMultiFinal = ssPlanner.simulateMultiDay(bestCand, 24, postes, consistances, 3);
+      stable = Boolean(
+        simMultiFinal && simMultiFinal.isStable
+        && activePostes.every(pid => (rates[pid] || 0) <= 100.0)
+        && tot > 0
+      );
+    } else {
+      stable = (realMs <= arrivalMins + 1440)
+        && (totalBlocage <= 20)
+        && activePostes.every(pid => (rates[pid] || 0) <= 100.0)
+        && tot > 0;
+    }
 
     const res = {
       success: true,

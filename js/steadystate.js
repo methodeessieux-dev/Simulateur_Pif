@@ -128,10 +128,123 @@ class SteadyStatePlanner {
 
   /**
    * Calculates the ideal operating hours for each post to process the daily target.
-   * We shift the schedule so the first task starts at startHour (e.g. 07:00).
+   * We shift the schedule so the first task starts at startHour (e.g. 06:00).
+   * In steady-state multi-day flow (Day >= 2), extracts the primed daily cycle from Day J (default: Day 3),
+   * normalized to [0, 1440[ relative to baseMinutes (06:00), with openStart=0 and openEnd=1440 for clean Gantt rendering.
    */
-  calculateIdealHours(optimizedSequence, postes, consistances, startHourStr = '07:00', freezeStartHour = true, autoPreload = false, targetObj = {}) {
-    if (optimizedSequence.length === 0) return { postesHours: {}, makespan: 0 };
+  calculateIdealHours(optimizedSequence, postes, consistances, startHourStr = '06:00', freezeStartHour = true, autoPreload = false, targetObj = {}, steadyStateDay = 3) {
+    if ((!optimizedSequence || optimizedSequence.length === 0) && (!targetObj || Object.keys(targetObj).length === 0)) {
+      return { postesHours: {}, makespan: 0, tasks: [], day: 1 };
+    }
+
+    // En régime stabilisé multi-jours (Day >= 2), extraire le cycle quotidien type du Jour J (défaut: Jour 3)
+    const hasTargetObj = targetObj && Object.values(targetObj).some(v => (parseInt(v, 10) || 0) > 0);
+    if (hasTargetObj && steadyStateDay && steadyStateDay >= 2) {
+      const openStarts = (postes || [])
+        .filter(p => p.openStart)
+        .map(p => this._parseTimeToMinutes(p.openStart));
+      const earliestPosteOpen = openStarts.length > 0
+        ? Math.min(...openStarts)
+        : this._parseTimeToMinutes(startHourStr || '06:00');
+      const baseMinutes = Math.min(this._parseTimeToMinutes(startHourStr || '06:00'), earliestPosteOpen);
+
+      const simDays = Math.max(3, steadyStateDay);
+      const multiSim = this.simulateMultiDay(
+        targetObj,
+        24,
+        postes,
+        consistances,
+        simDays,
+        autoPreload
+      );
+
+      const dayStart = (steadyStateDay - 1) * 1440 + baseMinutes;
+      const dayEnd = dayStart + 1440;
+
+      const dayTasks = (multiSim.tasks || []).filter(t => t.start < dayEnd && t.end > dayStart);
+      const normalizedTasks = [];
+
+      for (const t of dayTasks) {
+        const normT = { ...t };
+        const normStart = Math.max(0, t.start - dayStart);
+        const normEnd = Math.min(1440, t.end - dayStart);
+        normT.start = normStart;
+        normT.end = normEnd;
+        normT.duree = Math.max(1, normEnd - normStart);
+        if (normT.departure !== undefined) {
+          normT.departure = Math.min(1440, Math.max(normStart, t.departure - dayStart));
+        }
+
+        // Normalisation des segments de blocage dans la fenêtre [0, 1440[
+        const normalizedBlocageSegments = [];
+        for (const seg of (t.blocageSegments || [])) {
+          const bs = seg[0];
+          const be = seg[1];
+          const nbs = Math.max(0, bs - dayStart);
+          const nbe = Math.min(1440, be - dayStart);
+          if (nbe > nbs) {
+            normalizedBlocageSegments.push([nbs, nbe]);
+          }
+        }
+        normT.blocageSegments = normalizedBlocageSegments;
+        normT.blocage = normalizedBlocageSegments.reduce((sum, s) => sum + (s[1] - s[0]), 0);
+
+        // Sur le cycle quotidien 24h en régime établi, la plage de référence active couvre [0, 1440[
+        normT.openStart = 0;
+        normT.openEnd = 1440;
+
+        normalizedTasks.push(normT);
+      }
+
+      normalizedTasks.sort((a, b) => a.start - b.start || a.end - b.end);
+
+      const postesHours = {};
+      for (const p of postes) {
+        const pTasks = normalizedTasks.filter(t => t.posteId === p.id);
+        if (pTasks.length === 0) {
+          postesHours[p.id] = {
+            active: false,
+            openStart: this._formatMinutesToTime(baseMinutes),
+            openEnd: this._formatMinutesToTime(baseMinutes),
+            duration: 0,
+            startMin: baseMinutes,
+            endMin: baseMinutes
+          };
+          continue;
+        }
+
+        const startMinRel = freezeStartHour ? 0 : Math.min(...pTasks.map(t => t.start));
+        const endMinRel = Math.max(...pTasks.map(t => t.end));
+        const duration = Math.max(0, endMinRel - startMinRel);
+
+        const absStart = baseMinutes + startMinRel;
+        const absEnd = baseMinutes + endMinRel;
+
+        postesHours[p.id] = {
+          active: true,
+          openStart: this._formatMinutesToTime(absStart),
+          openEnd: this._formatMinutesToTime(absEnd),
+          duration: duration,
+          startMin: absStart,
+          endMin: absEnd
+        };
+      }
+
+      const makespan = normalizedTasks.length > 0
+        ? Math.max(...normalizedTasks.map(t => t.end))
+        : 0;
+
+      return {
+        postesHours,
+        makespan,
+        tasks: normalizedTasks,
+        day: steadyStateDay
+      };
+    }
+
+    if (!optimizedSequence || optimizedSequence.length === 0) {
+      return { postesHours: {}, makespan: 0, tasks: [], day: 1 };
+    }
 
     const virtualPostes = postes.map(p => ({
       ...p,
@@ -185,7 +298,8 @@ class SteadyStatePlanner {
     return {
       postesHours,
       makespan: simResult.makespan,
-      tasks
+      tasks,
+      day: 1
     };
   }
 

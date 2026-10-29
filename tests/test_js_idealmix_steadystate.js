@@ -51,7 +51,7 @@ console.log('buildHeijunkaSequence PASSED !');
 console.log('--- TEST 2: computeSteadyStateMix unconstrained ---');
 const resUnconstrained = idealOpt.computeSteadyStateMix(consistances, postes);
 assert.strictEqual(resUnconstrained.success, true);
-assert(resUnconstrained.total > 0);
+assert(resUnconstrained.total >= 24, `Total volume N must reach >= 24, got ${resUnconstrained.total}`);
 assert(resUnconstrained.mix[is1Id] > 0, 'Mix doit inclure IS1');
 assert(resUnconstrained.mix[is2Id] > 0, 'Mix doit inclure IS2');
 
@@ -60,6 +60,10 @@ assert(grenPoste, 'Poste grenaillage présent');
 assert(resUnconstrained.rates[grenPoste.id] > 0, 'Grenaillage doit être actif');
 assert(resUnconstrained.averageLoad > 0);
 assert(resUnconstrained.bottleneckPosteId);
+assert(
+  resUnconstrained.rates[resUnconstrained.bottleneckPosteId] >= 90.0,
+  `Bottleneck rate must reach >= 90%, got ${resUnconstrained.rates[resUnconstrained.bottleneckPosteId]}%`
+);
 assert.strictEqual(resUnconstrained.stable, true);
 assert.strictEqual(resUnconstrained.sequence.length, resUnconstrained.total);
 console.log('computeSteadyStateMix unconstrained PASSED !');
@@ -203,5 +207,32 @@ jsFiles.forEach(file => {
   }, `Syntax check failed for ${file}`);
 });
 console.log('JS Syntax validation (node -c) PASSED !');
+
+// 11. Test SteadyStatePlanner.calculateIdealHours Day 3 extraction & normalization
+console.log('--- TEST 11: SteadyStatePlanner.calculateIdealHours Day 3 extraction & normalization ---');
+const targetObjDay3 = { [is1Id]: 15, [is2Id]: 14 };
+const hoursDay3 = ssp.calculateIdealHours([], postes, consistances, '06:00', true, false, targetObjDay3, 3);
+assert(hoursDay3.tasks.length > 0, 'Must have Day 3 tasks');
+assert.strictEqual(hoursDay3.day, 3, 'Must report day 3');
+assert.strictEqual(hoursDay3.makespan, 1440, 'Makespan for Day 3 must be 1440');
+
+// All normalized tasks must have openStart=0, openEnd=1440, and valid times in [0, 1440]
+for (const t of hoursDay3.tasks) {
+  assert(t.start >= 0 && t.start <= 1440, `Task start out of bounds: ${t.start}`);
+  assert(t.end >= 0 && t.end <= 1440, `Task end out of bounds: ${t.end}`);
+  assert.strictEqual(t.openStart, 0, 'openStart must be 0 for normalized task');
+  assert.strictEqual(t.openEnd, 1440, 'openEnd must be 1440 for normalized task');
+  for (const [bs, be] of (t.blocageSegments || [])) {
+    assert(bs >= 0 && bs <= 1440, `Blocage start out of bounds: ${bs}`);
+    assert(be >= 0 && be <= 1440, `Blocage end out of bounds: ${be}`);
+    assert(be >= bs, `Blocage interval inverted: ${bs} -> ${be}`);
+  }
+}
+
+// Immediate downstream activity at t=0 (06:00) on Day 3
+const downstreamAtT0 = hoursDay3.tasks.filter(t => t.start === 0 && t.posteId !== 'p1');
+assert(downstreamAtT0.length > 0, 'Downstream stations must have immediate active tasks at t=0 (06:00) on Day 3');
+console.log(`Day 3 downstream tasks active at t=0: ${downstreamAtT0.length}`);
+console.log('SteadyStatePlanner.calculateIdealHours Day 3 extraction PASSED !');
 
 console.log('ALL JS TESTS PASSED SUCCESSFULLY !!!');
