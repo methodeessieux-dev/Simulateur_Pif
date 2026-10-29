@@ -170,7 +170,7 @@ class SteadyStatePlanner {
         const normEnd = Math.min(1440, t.end - dayStart);
         normT.start = normStart;
         normT.end = normEnd;
-        normT.duree = Math.max(1, normEnd - normStart);
+        normT.duree = t.duree !== undefined ? t.duree : Math.max(1, normEnd - normStart);
         if (normT.departure !== undefined) {
           normT.departure = Math.min(1440, Math.max(normStart, t.departure - dayStart));
         }

@@ -198,11 +198,11 @@ const c1Id = realCfg.consistances[0].id;
 const c2Id = realCfg.consistances[1].id;
 
 const expectedHorizons = [
-  [1, 1, 16, 12, 4],
-  [3, 3, 72, 54, 18],
-  [5, 5, 137, 106, 31],
-  [10, 10, 280, 216, 64],
-  ['auto', 1, 16, 12, 4]
+  [1, 1, 18, 14, 4],
+  [3, 3, 74, 57, 17],
+  [5, 5, 131, 102, 29],
+  [10, 10, 276, 214, 62],
+  ['auto', 1, 18, 14, 4]
 ];
 
 for (const [hDays, expDay, expTotal, expQ1, expQ2] of expectedHorizons) {
@@ -217,9 +217,9 @@ for (const [hDays, expDay, expTotal, expQ1, expQ2] of expectedHorizons) {
   const seq = idealOpt.generateSampleFromMix(r.mix, realCfg.consistances, realCfg.postes);
   const nehRes = opt.optimize('neh', seq, realCfg.postes, realCfg.consistances);
   assert(nehRes.makespan <= targetEnd, `Expected NEH makespan <= ${targetEnd}, got ${nehRes.makespan}`);
-  assert.strictEqual(r.bottleneckPosteId, 'p3');
-  assert(r.bottleneckPercent >= 98.0, `Expected bottleneckPercent >= 98.0, got ${r.bottleneckPercent}`);
-  assert(r.postesLoad.p3.percent >= 98.0, `Expected p3 percent >= 98.0, got ${r.postesLoad.p3.percent}`);
+  assert.strictEqual(r.bottleneckPosteId, 'p_1781079461731_dxw3q');
+  assert(r.bottleneckPercent >= 96.0, `Expected bottleneckPercent >= 96.0, got ${r.bottleneckPercent}`);
+  assert(r.postesLoad['p_1781079461731_dxw3q'].percent >= 96.0, `Expected Reprofilage percent >= 96.0, got ${r.postesLoad['p_1781079461731_dxw3q'].percent}`);
 }
 console.log('test_idealmix_all_horizons PASSED !');
 

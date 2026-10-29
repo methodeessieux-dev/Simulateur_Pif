@@ -115,7 +115,7 @@ class SteadyStatePlanner:
                 norm_end = min(1440, t["end"] - day_start)
                 norm_t["start"] = norm_start
                 norm_t["end"] = norm_end
-                norm_t["duree"] = max(1, norm_end - norm_start)
+                norm_t["duree"] = t.get("duree", max(1, norm_end - norm_start))
                 if "departure" in norm_t:
                     norm_t["departure"] = min(1440, max(norm_start, t["departure"] - day_start))
 
