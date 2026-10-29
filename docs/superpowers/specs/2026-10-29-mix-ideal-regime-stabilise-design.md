@@ -78,10 +78,11 @@ $$\max_{x_1, \dots, x_K} \quad \Phi(x) = \sum_{p \in P, \text{Capacité}_p > 0} 
 4. **Intégrité :**
    $$x_c \in \mathbb{N}$$
 
-#### Étape 2 : Calibrage dynamique de la taille du lot via le simulateur d'atelier
-Le MILP statique identifie la composition relative idéale (ex: 60% IS1 / 40% IS2).  
-Cependant, compte tenu des capacités tampons finies (ex: tampon Grenaillage = 4, tampon Remontage = 4) et des décalages d'horaires d'ouverture (Remontage fermé à 13:15 vs 21:15 pour les autres postes), un dimensionnement purement statique provoquerait des blocages amont.  
-Le solveur exécute donc une **validation instantanée par recherche binaire sur l'échelle $N$** couplée à `simulator.simulate` : il calibre la taille maximale $N$ telle que la simulation événementielle confirme l'absence de saturation bloquante des tampons et le respect strict du débit journalier.
+#### Étape 2 : Calibrage dynamique de la taille du lot en régime permanent établi
+Dans un atelier en flux continu, le lot quotidien de 06:00 n'arrive pas dans une usine vide : il entre au poste 1 (Démontage) pendant que les postes aval traitent simultanément les encours de la veille déjà présents dans leurs tampons.
+Le calibrage de la taille maximale $N$ ne s'évalue donc pas sur un lot unique isolé démarré à froid (qui sous-estimerait la capacité à 16 essieux à cause du temps de traversée initial), mais sur la **continuité du flux multi-jours amorcé** :
+1. Le solveur recherche le vecteur $(x_{\text{IS1}}, x_{\text{IS2}})$ qui sature la capacité 24h du poste goulot ($\ge 90\%$ à $100\%$, soit environ 28 à 30 essieux/jour sur la configuration standard).
+2. La faisabilité physique (absence de saturation bloquante des tampons amont) est validée sur les cycles récurrents amorcés (Jours 2 et 3) avec conservation du flux de sortie quotidien ($\text{Sorties}_J = N$) et encours circulant stable.
 
 ### 3.3 Séquencement Cyclique Heijunka (Espacement Régulier Protégé)
 Une fois le vecteur optimal $x^* = (x_1^*, \dots, x_K^*)$ obtenu :
@@ -92,10 +93,15 @@ Une fois le vecteur optimal $x^* = (x_1^*, \dots, x_K^*)$ obtenu :
 
 ### 3.4 Évaluation Réaliste de la Stabilité sur 5 Jours
 Dans un flux continu d'atelier (pipeline de 12 postes étalé sur 15h), le lot injecté le Jour 5 au matin termine naturellement ses dernières étapes au Jour 6.  
-La fonction de stabilité multi-jours est mise à niveau pour évaluer la **véritable stabilité de régime permanent** :
+La fonction de stabilité multi-jours évalue la **véritable stabilité de régime permanent** :
 - **Critère 1 (Conservation de flux) :** Pour tout jour $J \in \{2, 3, 4, 5\}$, le débit sortant quotidien doit égaler le débit entrant ($\text{Sorties}_J = N$).
 - **Critère 2 (Encours borné et périodique) :** Le volume d'essieux restant dans les tampons en fin de journée $J$ n'augmente pas d'un jour sur l'autre ($\text{Encours}_{J+1} \le \text{Encours}_J$).
-*(Remplacement de l'ancien critère rigide `any(t.end > 7200 min)` qui déclarait à tort instables les flux continus équilibrés).*
+
+### 3.5 Rendu du Gantt du Cycle Quotidien en Régime Établi (Jour 3)
+Au lieu d'afficher le Jour 1 (qui est un démarrage à froid avec postes aval déserts le matin et atelier vide l'après-midi), le « Gantt du Cycle Quotidien » affiche une **journée type en régime permanent stabilisé (Jour 3)** :
+- Tranche de 24 heures de 06:00 à 06:00 le lendemain (normalisée $t \in [0, 1440[$).
+- Tous les postes démarrent à plein dès 06:00 grâce aux encours de la veille.
+- Les barres de tâches occupent l'intégralité de la journée de travail sur chaque poste, reflétant visuellement la saturation réelle de l'atelier sans diagonale vide.
 
 ---
 
