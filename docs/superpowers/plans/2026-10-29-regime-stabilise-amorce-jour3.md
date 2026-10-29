@@ -38,24 +38,24 @@
 - Remplace le filtre de faisabilité sur lot unique à froid (`ms <= arrival + 1440`) par la validation de stabilité en flux continu multi-jours amorcé (`simulate_multi_day(cand, 24, postes, consistances, sim_days=3)`).
 - Produit un taux de charge au goulot $\ge 90\%$ et un volume $N \ge 24$ essieux/jour sur la configuration atelier par défaut.
 
-- [ ] **Étape 1 : Écrire les tests unitaires pour le calibrage de saturation en flux continu**
+- [x] **Étape 1 : Écrire les tests unitaires pour le calibrage de saturation en flux continu**
 Dans `tests/test_idealmix_steadystate.py` :
   - `test_steady_state_mix_achieves_high_bottleneck_saturation` : Vérifie que sur la configuration `config.json` réelle, le lot calculé sans contraintes atteint un volume $N \ge 24$ essieux/jour et une charge du poste goulot $\ge 90\%$.
 
-- [ ] **Étape 2 : Exécuter le test pour vérifier son échec**
+- [x] **Étape 2 : Exécuter le test pour vérifier son échec**
 Commande : `python -m pytest tests/test_idealmix_steadystate.py -k "high_bottleneck" -v`
 Résultat attendu : FAIL (volume à 16 essieux et Reprofilage à 55.2%).
 
-- [ ] **Étape 3 : Mettre à niveau `compute_steady_state_mix` dans `backend/idealmix.py`**
+- [x] **Étape 3 : Mettre à niveau `compute_steady_state_mix` dans `backend/idealmix.py`**
   - Permettre l'exploration des candidats jusqu'à saturation des capacités 24h (q1, q2 jusqu'aux limites de capacité goulot).
   - Remplacer le test sur lot unique isolé par l'évaluation en flux multi-jours amorcé (via `simulate_multi_day` sur 3 jours).
   - Retenir le candidat qui maximise la charge globale de toutes les opérations tout en garantissant la stabilité du flux (`isStable == True`).
 
-- [ ] **Étape 4 : Exécuter les tests pour vérifier qu'ils passent**
+- [x] **Étape 4 : Exécuter les tests pour vérifier qu'ils passent**
 Commande : `python -m pytest tests/test_idealmix_steadystate.py -v`
 Résultat attendu : PASS.
 
-- [ ] **Étape 5 : Effectuer le commit**
+- [x] **Étape 5 : Effectuer le commit**
 ```bash
 git add backend/idealmix.py tests/test_idealmix_steadystate.py
 git commit -m "feat(backend): calibrage du mix en regime permanent amorce avec goulot sature >= 90%"
@@ -73,24 +73,24 @@ git commit -m "feat(backend): calibrage du mix en regime permanent amorce avec g
 - Modifie : `SteadyStatePlanner.calculate_ideal_hours`
 - Ajoute la capacité d'extraire la tranche de tâches correspondant au Jour 3 (régime permanent) normalisée de 06:00 à 06:00 le lendemain, avec encours aval actifs dès 06:00.
 
-- [ ] **Étape 1 : Écrire le test unitaire pour l'extraction du cycle en régime permanent**
+- [x] **Étape 1 : Écrire le test unitaire pour l'extraction du cycle en régime permanent**
 Dans `tests/test_idealmix_steadystate.py` :
   - `test_steady_state_cycle_gantt_has_immediate_downstream_activity` : Vérifie que les tâches du cycle quotidien en régime permanent contiennent des opérations actives dès le début de vacation (06:00) sur les postes aval.
 
-- [ ] **Étape 2 : Exécuter le test pour vérifier son échec**
+- [x] **Étape 2 : Exécuter le test pour vérifier son échec**
 Commande : `python -m pytest tests/test_idealmix_steadystate.py -k "immediate_downstream" -v`
 Résultat attendu : FAIL.
 
-- [ ] **Étape 3 : Implémenter l'extraction de la journée stabilisée dans `backend/steadystate.py`**
+- [x] **Étape 3 : Implémenter l'extraction de la journée stabilisée dans `backend/steadystate.py`**
   - Dans `calculate_ideal_hours`, simuler 3 jours d'arrivées récurrentes (ou récupérer la simulation multi-jours).
   - Filtrer et normaliser les tâches tombant dans la fenêtre du Jour 3 ($t \in [2 \times 1440, 3 \times 1440[$ décalée de l'heure d'ouverture).
   - Renvoyer ces tâches pour le Gantt du cycle quotidien idéal.
 
-- [ ] **Étape 4 : Exécuter les tests pour vérifier qu'ils passent**
+- [x] **Étape 4 : Exécuter les tests pour vérifier qu'ils passent**
 Commande : `python -m pytest tests/test_idealmix_steadystate.py -v`
 Résultat attendu : PASS.
 
-- [ ] **Étape 5 : Effectuer le commit**
+- [x] **Étape 5 : Effectuer le commit**
 ```bash
 git add backend/steadystate.py tests/test_idealmix_steadystate.py
 git commit -m "feat(backend): extraction du gantt de cycle quotidien en regime permanent jour 3"
@@ -109,15 +109,15 @@ git commit -m "feat(backend): extraction du gantt de cycle quotidien en regime p
 - `IdealMixOptimizer.computeSteadyStateMix` : calibration du lot en flux continu amorcé.
 - `SteadyStatePlanner.calculateIdealHours` : extraction des tâches Jour 3 stabilisées pour le Gantt du cycle.
 
-- [ ] **Étape 1 : Mettre à niveau `js/idealmix.js` et `js/steadystate.js`**
+- [x] **Étape 1 : Mettre à niveau `js/idealmix.js` et `js/steadystate.js`**
   - Dans `js/idealmix.js` : ajuster `computeSteadyStateMix` pour tester la stabilité sur flux continu 3 jours et autoriser la saturation du goulot jusqu'à 95-100%.
   - Dans `js/steadystate.js` : adapter l'extraction des tâches du Gantt pour afficher le Jour 3 en régime établi.
 
-- [ ] **Étape 2 : Mettre à jour et exécuter la suite de tests Node.js**
+- [x] **Étape 2 : Mettre à jour et exécuter la suite de tests Node.js**
 Commande : `node tests/test_js_idealmix_steadystate.js`
 Résultat attendu : 100% PASS (taux goulot >= 90%, activités aval dès 06:00, syntaxe validée).
 
-- [ ] **Étape 3 : Effectuer le commit**
+- [x] **Étape 3 : Effectuer le commit**
 ```bash
 git add js/idealmix.js js/steadystate.js tests/test_js_idealmix_steadystate.js
 git commit -m "feat(js): calibrage du mix et rendu du gantt jour 3 en regime permanent autonome"
@@ -130,15 +130,15 @@ git commit -m "feat(js): calibrage du mix et rendu du gantt jour 3 en regime per
 **Fichiers :**
 - Modifier : `simulateur_ates.exe` et `dist/simulateur_ates.exe`
 
-- [ ] **Étape 1 : Exécuter la suite complète de tests Pytest**
+- [x] **Étape 1 : Exécuter la suite complète de tests Pytest**
 Commande : `python -m pytest tests/ -v`
 Résultat attendu : 100% PASS.
 
-- [ ] **Étape 2 : Recompiler l'exécutable autonome avec PyInstaller**
+- [x] **Étape 2 : Recompiler l'exécutable autonome avec PyInstaller**
 Commande : `python -m PyInstaller simulateur_ates.spec --noconfirm`
 Copie du livrable mis à jour vers la racine `simulateur_ates.exe`.
 
-- [ ] **Étape 3 : Effectuer le commit final de validation**
+- [x] **Étape 3 : Effectuer le commit final de validation**
 ```bash
 git status
 ```
