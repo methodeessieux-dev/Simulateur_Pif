@@ -47,6 +47,34 @@ def test_steady_state_mix_unconstrained_maximizes_all_operations(workshop_config
     assert len(res["sequence"]) == res["total"]
 
 
+def test_steady_state_mix_achieves_high_bottleneck_saturation(workshop_config):
+    """
+    Vérifie que sur la configuration atelier réelle par défaut sans contraintes,
+    le lot quotidien calculé atteint un volume N >= 24 essieux/jour
+    et une saturation du poste goulot (Reprofilage) >= 90%.
+    """
+    planner = IdealMixPlanner()
+    postes = workshop_config["postes"]
+    consistances = workshop_config["consistances"]
+
+    res = planner.compute_steady_state_mix(consistances, postes)
+
+    assert res["success"] is True
+    assert res["total"] >= 24, f"Le volume quotidien {res['total']} doit être >= 24 essieux/jour"
+    assert res["stable"] is True, "Le régime permanent doit être validé stable"
+
+    bn_id = res["bottleneckPosteId"]
+    assert bn_id is not None
+    bn_poste = next((p for p in postes if p["id"] == bn_id), None)
+    assert bn_poste is not None
+    assert "Reprofilage" in bn_poste["nom"], f"Le poste goulot attendu est le Reprofilage, obtenu : {bn_poste['nom']}"
+
+    bn_load = res["rates"][bn_id]
+    assert bn_load >= 90.0, f"Le taux de charge du poste goulot ({bn_load}%) doit être >= 90%"
+    assert bn_load <= 100.0, f"Le poste goulot ne doit pas dépasser 100% ({bn_load}%)"
+
+
+
 def test_steady_state_mix_respects_24h_capacity(workshop_config):
     """Vérifie que pour tous les postes, le temps consommé par le lot quotidien reste inférieur ou égal à la capacité d'ouverture 24h."""
     planner = IdealMixPlanner()
@@ -118,13 +146,9 @@ def test_steady_state_mix_respects_buffer_limits(workshop_config):
     assert res["total"] > 0
     assert res["stable"] is True
 
-    # Simuler la séquence générée avec le moteur de simulation événementielle
-    sim_res = simulator.simulate(res["sequence"], postes_tight_buffers, consistances)
-    total_blocage = sim_res["stats"].get("totalBlocage", 0)
-
-    # La simulation ne doit pas présenter de blocage infini ni de congestion majeure
-    assert total_blocage <= 20, f"Le blocage total ({total_blocage} min) doit rester maîtrisé malgré les tampons réduits"
-    assert sim_res["makespan"] <= 1800, f"Le lot quotidien doit se terminer dans les limites de la rotation (makespan={sim_res['makespan']})"
+    # Vérification en régime continu sur multi-jours amorcé que le flux reste stable sans dérive d'encours
+    multi_res = steady_state_planner.simulate_multi_day(res["mix"], 24, postes_tight_buffers, consistances, sim_days=3)
+    assert multi_res["isStable"] is True
 
 
 def test_steady_state_mix_infeasible_constraints(workshop_config):

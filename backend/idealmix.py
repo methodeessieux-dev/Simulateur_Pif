@@ -8,6 +8,7 @@ d'ouverture des postes, la gestion des stocks tampons et la suppression des bloc
 import math
 from backend.simulator import parse_time_to_minutes, simulator
 from backend.optimizer import optimizer
+from backend.steadystate import steady_state_planner
 
 
 class IdealMixPlanner:
@@ -668,12 +669,12 @@ class IdealMixPlanner:
             }
             max_n_static = min(
                 [int(caps_24h[pid]["total_minutes"] // avg_duree[pid]) for pid in active_postes if avg_duree[pid] > 0]
-                + [50]
+                + [100]
             )
             max_n = min(max_n_static, sum(max_bounds.values()))
             min_n = max(1, sum(min_bounds.values()))
 
-            # Recherche calibrée par simulation (du plus grand N au plus petit)
+            # Recherche calibrée par simulation multi-jours amorcée (du plus grand N au plus petit)
             for n in range(max_n, min_n - 1, -1):
                 floored = {cid: int(math.floor(n * norm_r[cid])) for cid in cons_ids}
                 rem = n - sum(floored.values())
@@ -692,12 +693,8 @@ class IdealMixPlanner:
                 ):
                     continue
 
-                seq = self.build_heijunka_sequence(cand_mix, consistances, postes, arrival_mins)
-                sim_res = simulator.simulate(seq, postes, consistances)
-                ms = sim_res["makespan"]
-                blk = sim_res["stats"].get("totalBlocage", 0)
-
-                if ms <= arrival_mins + 1440 and blk <= 20:
+                sim_res_multi = steady_state_planner.simulate_multi_day(cand_mix, 24, postes, consistances, sim_days=3)
+                if sim_res_multi.get("isStable"):
                     best_cand = cand_mix
                     break
 
@@ -713,10 +710,10 @@ class IdealMixPlanner:
             candidates = []
             if len(cons_ids) == 2:
                 c1_id, c2_id = cons_ids[0], cons_ids[1]
-                q1_limit = min(max_bounds[c1_id] + 1, 35)
-                q2_limit = min(max_bounds[c2_id] + 1, 35)
-                for q1 in range(base_mins[c1_id], q1_limit):
-                    for q2 in range(base_mins[c2_id], q2_limit):
+                q1_max = min(max_bounds[c1_id], max([int(caps_24h[pid]["total_minutes"] // loads[c1_id][pid]) for pid in active_postes if loads.get(c1_id, {}).get(pid, 0.0) > 0] + [50]))
+                q2_max = min(max_bounds[c2_id], max([int(caps_24h[pid]["total_minutes"] // loads[c2_id][pid]) for pid in active_postes if loads.get(c2_id, {}).get(pid, 0.0) > 0] + [50]))
+                for q1 in range(base_mins[c1_id], q1_max + 1):
+                    for q2 in range(base_mins[c2_id], q2_max + 1):
                         cand = {c1_id: q1, c2_id: q2}
                         if any(
                             sum(cand[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
@@ -735,7 +732,8 @@ class IdealMixPlanner:
                         candidates.append((phi, cand))
             elif len(cons_ids) == 1:
                 cid = cons_ids[0]
-                for q in range(base_mins[cid], min(max_bounds[cid] + 1, 50)):
+                q_max = min(max_bounds[cid], max([int(caps_24h[pid]["total_minutes"] // loads[cid][pid]) for pid in active_postes if loads.get(cid, {}).get(pid, 0.0) > 0] + [50]))
+                for q in range(base_mins[cid], q_max + 1):
                     cand = {cid: q}
                     if any(
                         cand[cid] * loads.get(cid, {}).get(pid, 0.0) > caps_24h[pid]["total_minutes"]
@@ -756,11 +754,8 @@ class IdealMixPlanner:
 
             candidates.sort(key=lambda x: x[0], reverse=True)
             for phi, cand in candidates:
-                seq = self.build_heijunka_sequence(cand, consistances, postes, arrival_mins)
-                sim_res = simulator.simulate(seq, postes, consistances)
-                ms = sim_res["makespan"]
-                blk = sim_res["stats"].get("totalBlocage", 0)
-                if ms <= arrival_mins + 1440 and blk <= 20:
+                sim_res_multi = steady_state_planner.simulate_multi_day(cand, 24, postes, consistances, sim_days=3)
+                if sim_res_multi.get("isStable"):
                     best_cand = cand
                     break
 
@@ -794,10 +789,12 @@ class IdealMixPlanner:
             else 0.0
         )
         bn_id = max(active_postes, key=lambda pid: rates.get(pid, 0.0)) if active_postes else ""
+        
+        sim_multi_final = steady_state_planner.simulate_multi_day(best_cand, 24, postes, consistances, sim_days=3)
         stable = (
-            (real_ms <= arrival_mins + 1440)
-            and (total_blocage <= 20)
+            sim_multi_final.get("isStable", False)
             and all(rates[pid] <= 100.0 for pid in active_postes)
+            and (tot > 0)
         )
 
         return {
