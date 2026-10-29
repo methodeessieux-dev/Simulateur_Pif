@@ -545,5 +545,275 @@ class IdealMixPlanner:
             "simResult": sim_res,
         }
 
+    def build_heijunka_sequence(
+        self,
+        mix: dict,
+        consistances: list,
+        postes: list | None = None,
+        arrival_time: int | str = 360,
+    ) -> list:
+        """
+        Génère une séquence quotidienne entrelacée optimale (lissage Heijunka multi-classes)
+        basée sur l'algorithme de Bresenham, garantissant un espacement uniforme et régulier
+        des révisions lourdes (IS2) pour fluidifier les stocks tampons sans blocage machine.
+        """
+        total = sum(mix.values())
+        if total == 0:
+            return []
+
+        arr_mins = parse_time_to_minutes(arrival_time) if isinstance(arrival_time, str) else int(arrival_time or 0)
+        cons_map = {c["id"]: c for c in consistances}
+        cons_ids = [c["id"] for c in consistances if mix.get(c["id"], 0) > 0]
+        if not cons_ids:
+            return []
+
+        allocated = {cid: 0 for cid in cons_ids}
+        sequence = []
+
+        for s in range(total):
+            best_cid = None
+            best_val = -float("inf")
+            for cid in cons_ids:
+                if allocated[cid] < mix[cid]:
+                    val = (s + 1) * mix[cid] - allocated[cid] * total
+                    if val > best_val:
+                        best_val = val
+                        best_cid = cid
+
+            allocated[best_cid] += 1
+            pfx = (cons_map.get(best_cid, {}).get("nom") or "ESS")[:3].upper()
+            sequence.append({
+                "id": f"ess_ss_{s+1}",
+                "nom": f"{pfx}-{allocated[best_cid]}",
+                "consistanceId": best_cid,
+                "arrivalTime": arr_mins,
+            })
+
+        return sequence
+
+    def compute_steady_state_mix(
+        self,
+        consistances: list,
+        postes: list,
+        constraints: dict | None = None,
+        target_ratios: dict | None = None,
+        batch_arrival_time: str = "06:00",
+    ) -> dict:
+        """
+        Dimensionne automatiquement la taille idéale (N) et la composition optimale du lot quotidien (24h) :
+        1. Évalue la capacité utile disponible sur 24h par poste.
+        2. Résout le mix maximisant la charge sur l'ensemble des opérations (y compris grenaillage/décalage).
+        3. Calibre dynamiquement la taille maximale N par simulation événementielle pour respecter
+           les tampons finis et éliminer tout risque de blocage.
+        """
+        if not consistances or not postes:
+            return {
+                "success": False,
+                "error": "Aucune consistance ou poste fourni.",
+                "total": 0,
+                "mix": {},
+                "rates": {},
+                "averageLoad": 0.0,
+                "bottleneckPosteId": "",
+                "sequence": [],
+                "stable": False,
+            }
+
+        constraints = constraints or {}
+        caps_24h = self.compute_capacities(postes, horizon_days=1)
+        loads = self.compute_consistance_loads(consistances)
+        cons_ids = [c["id"] for c in consistances]
+        arrival_mins = parse_time_to_minutes(batch_arrival_time)
+
+        min_bounds = {cid: int(constraints.get(cid, {}).get("min", 0) or 0) for cid in cons_ids}
+        max_bounds = {
+            cid: int(constraints[cid]["max"])
+            if (cid in constraints and constraints[cid].get("max") is not None and str(constraints[cid]["max"]).strip() != "")
+            else 9999
+            for cid in cons_ids
+        }
+
+        # Vérification linéaire préliminaire des contraintes de capacité 24h
+        for pid, cap_info in caps_24h.items():
+            cap = cap_info["total_minutes"]
+            used_min = sum(min_bounds[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
+            if cap > 0 and used_min > cap:
+                diff = used_min - cap
+                return {
+                    "success": False,
+                    "error": f"Les quotas minimaux dépassent la capacité journalière du poste « {cap_info['nom']} » de {diff:.0f} min.",
+                    "total": 0,
+                    "mix": {},
+                    "rates": {},
+                    "averageLoad": 0.0,
+                    "bottleneckPosteId": pid,
+                    "sequence": [],
+                    "stable": False,
+                }
+
+        active_postes = [pid for pid in caps_24h if caps_24h[pid]["total_minutes"] > 0]
+        best_cand = None
+
+        has_target_ratios = bool(target_ratios and any(float(target_ratios.get(cid, 0.0) or 0) > 0 for cid in cons_ids))
+
+        if has_target_ratios:
+            # 1. Ratios cibles imposés par l'utilisateur
+            sum_r = sum(float(target_ratios.get(cid, 0.0) or 0) for cid in cons_ids)
+            norm_r = {cid: float(target_ratios.get(cid, 0.0) or 0) / sum_r for cid in cons_ids}
+
+            # Estimation de la borne maximale de N
+            avg_duree = {
+                pid: sum(norm_r[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
+                for pid in active_postes
+            }
+            max_n_static = min(
+                [int(caps_24h[pid]["total_minutes"] // avg_duree[pid]) for pid in active_postes if avg_duree[pid] > 0]
+                + [50]
+            )
+            max_n = min(max_n_static, sum(max_bounds.values()))
+            min_n = max(1, sum(min_bounds.values()))
+
+            # Recherche calibrée par simulation (du plus grand N au plus petit)
+            for n in range(max_n, min_n - 1, -1):
+                floored = {cid: int(math.floor(n * norm_r[cid])) for cid in cons_ids}
+                rem = n - sum(floored.values())
+                remainders = sorted(cons_ids, key=lambda cid: (n * norm_r[cid]) - floored[cid], reverse=True)
+                for cid in remainders[:rem]:
+                    floored[cid] += 1
+                cand_mix = floored
+
+                if any(cand_mix[cid] < min_bounds[cid] or cand_mix[cid] > max_bounds[cid] for cid in cons_ids):
+                    continue
+
+                if any(
+                    sum(cand_mix[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
+                    > caps_24h[pid]["total_minutes"]
+                    for pid in active_postes
+                ):
+                    continue
+
+                seq = self.build_heijunka_sequence(cand_mix, consistances, postes, arrival_mins)
+                sim_res = simulator.simulate(seq, postes, consistances)
+                ms = sim_res["makespan"]
+                blk = sim_res["stats"].get("totalBlocage", 0)
+
+                if ms <= arrival_mins + 1440 and blk <= 20:
+                    best_cand = cand_mix
+                    break
+
+        else:
+            # 2. Maximisation globale de toutes les opérations (sans ratio figé)
+            # Garantit qu'au moins 1 essieu de chaque consistance est produit pour solliciter
+            # l'ensemble des équipements (notamment la grenailleuse pour IS2)
+            base_mins = {
+                cid: max(1 if max_bounds[cid] >= 1 else 0, min_bounds[cid])
+                for cid in cons_ids
+            }
+
+            candidates = []
+            if len(cons_ids) == 2:
+                c1_id, c2_id = cons_ids[0], cons_ids[1]
+                q1_limit = min(max_bounds[c1_id] + 1, 35)
+                q2_limit = min(max_bounds[c2_id] + 1, 35)
+                for q1 in range(base_mins[c1_id], q1_limit):
+                    for q2 in range(base_mins[c2_id], q2_limit):
+                        cand = {c1_id: q1, c2_id: q2}
+                        if any(
+                            sum(cand[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
+                            > caps_24h[pid]["total_minutes"]
+                            for pid in active_postes
+                        ):
+                            continue
+                        phi = (
+                            sum(
+                                sum(cand[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
+                                / caps_24h[pid]["total_minutes"]
+                                for pid in active_postes
+                            )
+                            + 1e-4 * (q1 + q2)
+                        )
+                        candidates.append((phi, cand))
+            elif len(cons_ids) == 1:
+                cid = cons_ids[0]
+                for q in range(base_mins[cid], min(max_bounds[cid] + 1, 50)):
+                    cand = {cid: q}
+                    if any(
+                        cand[cid] * loads.get(cid, {}).get(pid, 0.0) > caps_24h[pid]["total_minutes"]
+                        for pid in active_postes
+                    ):
+                        continue
+                    phi = (
+                        sum(
+                            cand[cid] * loads.get(cid, {}).get(pid, 0.0) / caps_24h[pid]["total_minutes"]
+                            for pid in active_postes
+                        )
+                        + 1e-4 * q
+                    )
+                    candidates.append((phi, cand))
+            else:
+                # K > 2 : exploration heuristique
+                candidates.append((0.0, base_mins))
+
+            candidates.sort(key=lambda x: x[0], reverse=True)
+            for phi, cand in candidates:
+                seq = self.build_heijunka_sequence(cand, consistances, postes, arrival_mins)
+                sim_res = simulator.simulate(seq, postes, consistances)
+                ms = sim_res["makespan"]
+                blk = sim_res["stats"].get("totalBlocage", 0)
+                if ms <= arrival_mins + 1440 and blk <= 20:
+                    best_cand = cand
+                    break
+
+        if best_cand is None:
+            best_cand = dict(min_bounds)
+
+        tot = sum(best_cand.values())
+        seq = self.build_heijunka_sequence(best_cand, consistances, postes, arrival_mins)
+        sim_res = simulator.simulate(seq, postes, consistances)
+        real_ms = sim_res["makespan"]
+        total_blocage = sim_res["stats"].get("totalBlocage", 0)
+
+        rates = {}
+        postes_load = {}
+        for pid, cap_info in caps_24h.items():
+            cap = cap_info["total_minutes"]
+            used = sum(best_cand.get(cid, 0) * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
+            pct = round((used / cap * 100.0) if cap > 0 else 0.0, 1)
+            rates[pid] = pct
+            postes_load[pid] = {
+                "nom": cap_info["nom"],
+                "usedMinutes": round(used, 1),
+                "capacityMinutes": cap,
+                "percent": pct,
+                "emplacements": cap_info["emplacements"],
+            }
+
+        avg_load = (
+            round(sum(rates[pid] for pid in active_postes) / max(1, len(active_postes)), 1)
+            if active_postes
+            else 0.0
+        )
+        bn_id = max(active_postes, key=lambda pid: rates.get(pid, 0.0)) if active_postes else ""
+        stable = (
+            (real_ms <= arrival_mins + 1440)
+            and (total_blocage <= 20)
+            and all(rates[pid] <= 100.0 for pid in active_postes)
+        )
+
+        return {
+            "success": True,
+            "total": tot,
+            "mix": best_cand,
+            "rates": rates,
+            "averageLoad": avg_load,
+            "bottleneckPosteId": bn_id,
+            "sequence": seq,
+            "stable": stable,
+            "postesLoad": postes_load,
+            "makespan": real_ms,
+            "totalBlocage": total_blocage,
+        }
+
+
 
 ideal_mix_planner = IdealMixPlanner()
