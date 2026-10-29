@@ -1732,7 +1732,6 @@ class App {
       }).join('');
     }
   }
-  }
 
   _applyMixAndSimulate() {
     if (!this._lastMixResult || !this._lastMixResult.success || this._lastMixResult.total === 0) {

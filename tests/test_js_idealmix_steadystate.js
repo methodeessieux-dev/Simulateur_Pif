@@ -192,4 +192,16 @@ requiredIds.forEach(id => {
 });
 console.log('HTML UI Elements in index.html PASSED !');
 
+// 10. Test JS Syntax validation for all core frontend files
+console.log('--- TEST 10: JS Syntax validation (node -c) ---');
+const { execSync } = require('child_process');
+const jsFiles = ['js/app.js', 'js/idealmix.js', 'js/steadystate.js', 'js/simulator.js', 'js/optimizer.js'];
+jsFiles.forEach(file => {
+  const filePath = path.join(__dirname, '..', file);
+  assert.doesNotThrow(() => {
+    execSync(`node -c "${filePath}"`);
+  }, `Syntax check failed for ${file}`);
+});
+console.log('JS Syntax validation (node -c) PASSED !');
+
 console.log('ALL JS TESTS PASSED SUCCESSFULLY !!!');
