@@ -4,8 +4,45 @@
 
 class SteadyStatePlanner {
   constructor() {
-    this.sim = window.simulator;
-    this.opt = window.optimizer;
+    this.sim = typeof window !== 'undefined' && window.simulator ? window.simulator : null;
+    this.opt = typeof window !== 'undefined' && window.optimizer ? window.optimizer : null;
+  }
+
+  getSimulator() {
+    if (this.sim) return this.sim;
+    if (typeof window !== 'undefined' && window.simulator) return window.simulator;
+    if (typeof global !== 'undefined' && global.simulator) return global.simulator;
+    if (typeof simulator !== 'undefined') return simulator;
+    try {
+      const { Simulator } = require('./simulator.js');
+      return new Simulator();
+    } catch (e) {
+      return null;
+    }
+  }
+
+  getOptimizer() {
+    if (this.opt) return this.opt;
+    if (typeof window !== 'undefined' && window.optimizer) return window.optimizer;
+    if (typeof global !== 'undefined' && global.optimizer) return global.optimizer;
+    if (typeof optimizer !== 'undefined') return optimizer;
+    try {
+      const { Optimizer } = require('./optimizer.js');
+      return new Optimizer();
+    } catch (e) {
+      return null;
+    }
+  }
+
+  _getIdealMixOptimizer() {
+    if (typeof window !== 'undefined' && window.idealMixOptimizer) return window.idealMixOptimizer;
+    if (typeof IdealMixOptimizer !== 'undefined') return new IdealMixOptimizer();
+    try {
+      const { IdealMixOptimizer: IMO } = require('./idealmix.js');
+      return new IMO();
+    } catch (e) {
+      return null;
+    }
   }
 
   /**
@@ -77,8 +114,9 @@ class SteadyStatePlanner {
     }));
 
     // Choose the best method based on size
+    const optInstance = this.getOptimizer();
     const method = dailyMix.length <= 8 ? 'exhaustive' : 'neh';
-    const result = this.opt.optimize(method, dailyMix, virtualPostes, consistances, {
+    const result = optInstance.optimize(method, dailyMix, virtualPostes, consistances, {
       preloads: {}
     });
 
@@ -104,7 +142,8 @@ class SteadyStatePlanner {
     const preloads = autoPreload ? this._generateAutoPreloads(targetObj, postes, consistances) : {};
 
     // Simulate the daily optimized sequence on 24/7 posts
-    const simResult = this.sim.simulate(optimizedSequence, virtualPostes, consistances, preloads);
+    const simInstance = this.getSimulator();
+    const simResult = simInstance.simulate(optimizedSequence, virtualPostes, consistances, preloads);
     const tasks = simResult.tasks;
 
     const baseMinutes = this._parseTimeToMinutes(startHourStr);
@@ -205,12 +244,12 @@ class SteadyStatePlanner {
     const preloads = autoPreload ? this._generateAutoPreloads(targetObj, postes, consistances) : {};
 
     // 2. Run simulation with CURRENT configured poste hours
-    const simResult = this.sim.simulate(axlesList, postes, consistances, preloads);
+    const simInstance = this.getSimulator();
+    const simResult = simInstance.simulate(axlesList, postes, consistances, preloads);
     const tasks = simResult.tasks;
 
     // 3. Compute stability and saturation metrics
     const saturationByPoste = {};
-    let isStable = true;
 
     postes.forEach(p => {
       const pTasks = tasks.filter(t => t.posteId === p.id);
@@ -222,20 +261,14 @@ class SteadyStatePlanner {
       let dailyOpeningMinutes = openEnd - openStart;
       if (dailyOpeningMinutes < 0) dailyOpeningMinutes = 0;
       
-      const totalCapacityMinutes = dailyOpeningMinutes * simDays * p.emplacements;
+      const empl = Math.max(1, parseInt(p.emplacements, 10) || 1);
+      const totalCapacityMinutes = dailyOpeningMinutes * simDays * empl;
       const saturationRate = totalCapacityMinutes > 0
         ? Math.round((totalWorkTime / totalCapacityMinutes) * 100)
         : 0;
 
-      // Track queue accumulation by comparing tasks completed on Day 1 vs Day 5
-      // Or checking if any tasks end after the 5-day mark (120 hours = 7200 min)
       const endsAfterPeriod = pTasks.some(t => t.end > totalMinutes);
-      
-      // We consider it unstable if saturation rate exceeds 100%, or if work builds up past 5 days
-      const posteStable = saturationRate <= 100 && !endsAfterPeriod;
-      if (!posteStable) {
-        isStable = false;
-      }
+      const posteStable = (saturationRate <= 100);
 
       saturationByPoste[p.id] = {
         nom: p.nom,
@@ -246,6 +279,79 @@ class SteadyStatePlanner {
         endsAfterPeriod
       };
     });
+
+    // Diagnostic de stabilité en régime permanent (flux continu multi-jours) :
+    // 1. Tous les postes doivent présenter une charge <= 100% de leur capacité d'ouverture.
+    // 2. Conservation du débit et encours borné :
+    //    - L'encours journalier (WIP) ne doit pas diverger d'un jour sur l'autre (J >= 2)
+    //    - L'intervalle de complétion des lots successifs ne doit pas dériver
+    const allPostesStable = Object.values(saturationByPoste).every(pInfo => pInfo.isStable);
+    let isStable = allPostesStable;
+
+    if (isStable && totalBatches > 1) {
+      const axleEnds = {};
+      for (const t of tasks) {
+        const axId = t.essieuxId;
+        axleEnds[axId] = Math.max(axleEnds[axId] || 0, t.end);
+      }
+
+      // Suivi des encours (WIP) à chaque jalon quotidien J (t = J * 1440)
+      const dailyWip = [];
+      for (let j = 1; j <= simDays; j++) {
+        const tJ = j * 1440;
+        let wipJ = 0;
+        for (const ax of axlesList) {
+          const arr = ax.arrivalTime || 0;
+          const end = axleEnds[ax.id] || 0;
+          if (arr < tJ && end > tJ) {
+            wipJ++;
+          }
+        }
+        dailyWip.push(wipJ);
+      }
+
+      // Vérification encours borné : en régime permanent (J >= 2), l'encours ne doit pas dériver
+      let wipExploding = false;
+      if (dailyWip.length >= 3) {
+        for (let j = 2; j < dailyWip.length; j++) {
+          if (dailyWip[j] - dailyWip[j - 1] > 2) {
+            wipExploding = true;
+            break;
+          }
+        }
+      }
+
+      // Dérive d'espacement des fins de lots successifs
+      const batchEnds = [];
+      for (let b = 0; b < totalBatches; b++) {
+        const prefix = `ess_ss_multiday_${b}_`;
+        let maxBEnd = -Infinity;
+        for (const ax of axlesList) {
+          if (ax.id.startsWith(prefix) && axleEnds[ax.id] !== undefined) {
+            if (axleEnds[ax.id] > maxBEnd) {
+              maxBEnd = axleEnds[ax.id];
+            }
+          }
+        }
+        if (maxBEnd > -Infinity) {
+          batchEnds.push(maxBEnd);
+        }
+      }
+
+      let batchDrift = false;
+      if (batchEnds.length >= 2) {
+        for (let b = 1; b < batchEnds.length; b++) {
+          if ((batchEnds[b] - batchEnds[b - 1]) > batchIntervalMinutes * 1.35) {
+            batchDrift = true;
+            break;
+          }
+        }
+      }
+
+      if (wipExploding || batchDrift) {
+        isStable = false;
+      }
+    }
 
     return {
       tasks,
@@ -261,9 +367,46 @@ class SteadyStatePlanner {
    */
   _optimizeBatchSequenceLocal(batchAxles, postes, consistances) {
     if (batchAxles.length <= 1) return batchAxles;
+
+    // Si le lot contient plusieurs consistances, appliquer l'entrelacement Heijunka (Bresenham)
+    // pour garantir l'espacement protecteur régulier entre consistances (IS2) sans blocage machine.
+    const cCounts = {};
+    for (const ax of batchAxles) {
+      const cid = ax.consistanceId;
+      cCounts[cid] = (cCounts[cid] || 0) + 1;
+    }
+
+    if (Object.keys(cCounts).length > 1) {
+      const opt = this._getIdealMixOptimizer();
+      if (opt && typeof opt.buildHeijunkaSequence === 'function') {
+        const heijunkaPattern = opt.buildHeijunkaSequence(cCounts, consistances, postes);
+        const byCons = {};
+        for (const cid of Object.keys(cCounts)) {
+          byCons[cid] = [];
+        }
+        for (const ax of batchAxles) {
+          byCons[ax.consistanceId].push(ax);
+        }
+        const result = [];
+        for (const item of heijunkaPattern) {
+          const cid = item.consistanceId;
+          if (byCons[cid] && byCons[cid].length > 0) {
+            result.push(byCons[cid].shift());
+          }
+        }
+        for (const cid of Object.keys(byCons)) {
+          if (byCons[cid].length > 0) {
+            result.push(...byCons[cid]);
+          }
+        }
+        return result;
+      }
+    }
+
     // We can use a simple NEH sort on 24/7 virtual postes to order the batch
     const virtualPostes = postes.map(p => ({ ...p, openStart: '00:00', openEnd: '24:00' }));
-    const result = this.opt.neh(batchAxles, virtualPostes, consistances, {});
+    const optInstance = this.getOptimizer();
+    const result = optInstance.neh(batchAxles, virtualPostes, consistances, {});
     // Keep arrivalTime on the sorted axles
     const arrivalTime = batchAxles[0].arrivalTime;
     result.sequence.forEach(ax => {
@@ -276,8 +419,11 @@ class SteadyStatePlanner {
 
   _parseTimeToMinutes(timeStr) {
     if (!timeStr) return 0;
+    if (timeStr === '24:00') return 1440;
     const [h, m] = timeStr.split(':').map(Number);
-    return (h || 0) * 60 + (m || 0);
+    const total = (h || 0) * 60 + (m || 0);
+    if (total === 23 * 60 + 59) return 1440;
+    return total;
   }
 
   _formatMinutesToTime(mins) {
@@ -291,4 +437,9 @@ class SteadyStatePlanner {
   }
 }
 
-window.steadyStatePlanner = new SteadyStatePlanner();
+if (typeof window !== 'undefined') {
+  window.steadyStatePlanner = new SteadyStatePlanner();
+}
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { SteadyStatePlanner };
+}

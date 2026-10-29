@@ -16,7 +16,12 @@ class IdealMixOptimizer {
     if (typeof simulator !== 'undefined') return simulator;
     if (typeof window !== 'undefined' && window.Simulator) return new window.Simulator();
     if (typeof Simulator !== 'undefined') return new Simulator();
-    return null;
+    try {
+      const { Simulator } = require('./simulator.js');
+      return new Simulator();
+    } catch (e) {
+      return null;
+    }
   }
 
   parseTimeToMinutes(str) {
@@ -564,6 +569,322 @@ class IdealMixOptimizer {
 
   computeIdealMix(consistances, postes, constraints = {}, horizonDays = 'auto') {
     return this.calculate(consistances, postes, constraints, horizonDays);
+  }
+
+  /**
+   * Génère une séquence quotidienne entrelacée optimale (lissage Heijunka multi-classes)
+   * basée sur l'algorithme de Bresenham, garantissant un espacement uniforme et régulier
+   * des révisions lourdes (IS2) pour fluidifier les stocks tampons sans blocage machine.
+   */
+  buildHeijunkaSequence(mix, consistances, postes = null, arrivalTime = 360) {
+    const total = Object.values(mix).reduce((a, b) => a + (parseInt(b, 10) || 0), 0);
+    if (total === 0) return [];
+
+    const arrMins = typeof arrivalTime === 'string'
+      ? this.parseTimeToMinutes(arrivalTime)
+      : (parseInt(arrivalTime, 10) || 0);
+
+    const consMap = {};
+    consistances.forEach(c => { consMap[c.id] = c; });
+    const consIds = consistances.map(c => c.id).filter(cid => (mix[cid] || 0) > 0);
+    if (consIds.length === 0) return [];
+
+    const allocated = {};
+    consIds.forEach(cid => { allocated[cid] = 0; });
+    const sequence = [];
+
+    for (let s = 0; s < total; s++) {
+      let bestCid = null;
+      let bestVal = -Infinity;
+      for (const cid of consIds) {
+        if (allocated[cid] < mix[cid]) {
+          const val = (s + 1) * mix[cid] - allocated[cid] * total;
+          if (val > bestVal) {
+            bestVal = val;
+            bestCid = cid;
+          }
+        }
+      }
+
+      allocated[bestCid]++;
+      const pfx = (consMap[bestCid]?.nom || 'ESS').slice(0, 3).toUpperCase();
+      sequence.push({
+        id: `ess_ss_${s + 1}`,
+        nom: `${pfx}-${allocated[bestCid]}`,
+        consistanceId: bestCid,
+        arrivalTime: arrMins
+      });
+    }
+
+    return sequence;
+  }
+
+  /**
+   * Dimensionne automatiquement la taille idéale (N) et la composition optimale du lot quotidien (24h) :
+   * 1. Évalue la capacité utile disponible sur 24h par poste.
+   * 2. Résout le mix maximisant la charge sur l'ensemble des opérations (y compris grenaillage/décalage).
+   * 3. Calibre dynamiquement la taille maximale N par simulation événementielle pour respecter
+   *    les tampons finis et éliminer tout risque de blocage.
+   */
+  computeSteadyStateMix(consistances, postes, constraints = {}, targetRatios = null, batchArrivalTime = "06:00") {
+    if (!consistances || consistances.length === 0 || !postes || postes.length === 0) {
+      return {
+        success: false,
+        error: "Aucune consistance ou poste fourni.",
+        total: 0,
+        mix: {},
+        rates: {},
+        averageLoad: 0.0,
+        bottleneckPosteId: "",
+        sequence: [],
+        stable: false
+      };
+    }
+
+    const caps24h = this.computeCapacities(postes, 1);
+    const loads = this.computeLoads(consistances);
+    const consIds = consistances.map(c => c.id);
+    const arrivalMins = typeof batchArrivalTime === 'string'
+      ? this.parseTimeToMinutes(batchArrivalTime)
+      : (parseInt(batchArrivalTime, 10) || 0);
+
+    const minBounds = {};
+    const maxBounds = {};
+    consIds.forEach(cid => {
+      minBounds[cid] = Math.max(0, parseInt(constraints?.[cid]?.min, 10) || 0);
+      maxBounds[cid] = (constraints?.[cid]?.max !== undefined && constraints?.[cid]?.max !== null && String(constraints[cid].max).trim() !== '')
+        ? Math.max(minBounds[cid], parseInt(constraints[cid].max, 10))
+        : 9999;
+    });
+
+    // Vérification linéaire préliminaire des contraintes de capacité 24h
+    for (const [pid, capInfo] of Object.entries(caps24h)) {
+      const cap = capInfo.totalMinutes;
+      let usedMin = 0;
+      for (const cid of consIds) {
+        usedMin += minBounds[cid] * (loads[cid]?.[pid] || 0.0);
+      }
+      if (cap > 0 && usedMin > cap) {
+        const diff = usedMin - cap;
+        return {
+          success: false,
+          error: `Les quotas minimaux dépassent la capacité journalière du poste « ${capInfo.nom} » de ${diff.toFixed(0)} min.`,
+          total: 0,
+          mix: {},
+          rates: {},
+          averageLoad: 0.0,
+          bottleneckPosteId: pid,
+          sequence: [],
+          stable: false
+        };
+      }
+    }
+
+    const activePostes = Object.keys(caps24h).filter(pid => caps24h[pid].totalMinutes > 0);
+    let bestCand = null;
+    const sim = this.getSimulator();
+
+    const hasTargetRatios = Boolean(
+      targetRatios && consIds.some(cid => parseFloat(targetRatios[cid] || 0) > 0)
+    );
+
+    if (hasTargetRatios) {
+      // 1. Ratios cibles imposés par l'utilisateur
+      let sumR = 0;
+      consIds.forEach(cid => { sumR += parseFloat(targetRatios[cid] || 0); });
+      const normR = {};
+      consIds.forEach(cid => {
+        normR[cid] = sumR > 0 ? (parseFloat(targetRatios[cid] || 0) / sumR) : 0;
+      });
+
+      // Estimation de la borne maximale de N
+      const avgDuree = {};
+      activePostes.forEach(pid => {
+        avgDuree[pid] = 0;
+        consIds.forEach(cid => {
+          avgDuree[pid] += normR[cid] * (loads[cid]?.[pid] || 0.0);
+        });
+      });
+
+      const staticLimits = activePostes
+        .filter(pid => avgDuree[pid] > 0)
+        .map(pid => Math.floor(caps24h[pid].totalMinutes / avgDuree[pid]));
+      staticLimits.push(50);
+      const maxNStatic = Math.min(...staticLimits);
+
+      const sumMaxBounds = Object.values(maxBounds).reduce((a, b) => a + b, 0);
+      const sumMinBounds = Object.values(minBounds).reduce((a, b) => a + b, 0);
+      const maxN = Math.min(maxNStatic, sumMaxBounds);
+      const minN = Math.max(1, sumMinBounds);
+
+      // Recherche calibrée par simulation (du plus grand N au plus petit)
+      for (let n = maxN; n >= minN; n--) {
+        const floored = {};
+        let flooredSum = 0;
+        consIds.forEach(cid => {
+          floored[cid] = Math.floor(n * normR[cid]);
+          flooredSum += floored[cid];
+        });
+        const rem = n - flooredSum;
+        const remainders = [...consIds].sort(
+          (a, b) => ((n * normR[b]) - floored[b]) - ((n * normR[a]) - floored[a])
+        );
+        for (let i = 0; i < rem && i < remainders.length; i++) {
+          floored[remainders[i]]++;
+        }
+        const candMix = floored;
+
+        if (consIds.some(cid => candMix[cid] < minBounds[cid] || candMix[cid] > maxBounds[cid])) {
+          continue;
+        }
+
+        const exceedsCap = activePostes.some(pid => {
+          let used = 0;
+          consIds.forEach(cid => { used += candMix[cid] * (loads[cid]?.[pid] || 0.0); });
+          return used > caps24h[pid].totalMinutes;
+        });
+        if (exceedsCap) continue;
+
+        const seq = this.buildHeijunkaSequence(candMix, consistances, postes, arrivalMins);
+        const simRes = sim.simulate(seq, postes, consistances);
+        const ms = simRes.makespan;
+        const blk = simRes.stats?.totalBlocage || 0;
+
+        if (ms <= arrivalMins + 1440 && blk <= 20) {
+          bestCand = candMix;
+          break;
+        }
+      }
+    } else {
+      // 2. Maximisation globale de toutes les opérations (sans ratio figé)
+      // Garantit qu'au moins 1 essieu de chaque consistance est produit pour solliciter
+      // l'ensemble des équipements (notamment la grenailleuse pour IS2)
+      const baseMins = {};
+      consIds.forEach(cid => {
+        baseMins[cid] = Math.max(maxBounds[cid] >= 1 ? 1 : 0, minBounds[cid]);
+      });
+
+      const candidates = [];
+      if (consIds.length === 2) {
+        const [c1Id, c2Id] = consIds;
+        const q1Limit = Math.min(maxBounds[c1Id] + 1, 35);
+        const q2Limit = Math.min(maxBounds[c2Id] + 1, 35);
+        for (let q1 = baseMins[c1Id]; q1 < q1Limit; q1++) {
+          for (let q2 = baseMins[c2Id]; q2 < q2Limit; q2++) {
+            const cand = { [c1Id]: q1, [c2Id]: q2 };
+            let exceeds = false;
+            let phi = 0;
+            for (const pid of activePostes) {
+              const used = q1 * (loads[c1Id]?.[pid] || 0.0) + q2 * (loads[c2Id]?.[pid] || 0.0);
+              const cap = caps24h[pid].totalMinutes;
+              if (used > cap) {
+                exceeds = true;
+                break;
+              }
+              phi += (used / cap);
+            }
+            if (exceeds) continue;
+            phi += 1e-4 * (q1 + q2);
+            candidates.push({ phi, cand });
+          }
+        }
+      } else if (consIds.length === 1) {
+        const cid = consIds[0];
+        const qLimit = Math.min(maxBounds[cid] + 1, 50);
+        for (let q = baseMins[cid]; q < qLimit; q++) {
+          const cand = { [cid]: q };
+          let exceeds = false;
+          let phi = 0;
+          for (const pid of activePostes) {
+            const used = q * (loads[cid]?.[pid] || 0.0);
+            const cap = caps24h[pid].totalMinutes;
+            if (used > cap) {
+              exceeds = true;
+              break;
+            }
+            phi += (used / cap);
+          }
+          if (exceeds) continue;
+          phi += 1e-4 * q;
+          candidates.push({ phi, cand });
+        }
+      } else {
+        candidates.push({ phi: 0.0, cand: { ...baseMins } });
+      }
+
+      candidates.sort((a, b) => b.phi - a.phi);
+      for (const item of candidates) {
+        const seq = this.buildHeijunkaSequence(item.cand, consistances, postes, arrivalMins);
+        const simRes = sim.simulate(seq, postes, consistances);
+        const ms = simRes.makespan;
+        const blk = simRes.stats?.totalBlocage || 0;
+        if (ms <= arrivalMins + 1440 && blk <= 20) {
+          bestCand = item.cand;
+          break;
+        }
+      }
+    }
+
+    if (!bestCand) {
+      bestCand = { ...minBounds };
+    }
+
+    const tot = Object.values(bestCand).reduce((a, b) => a + b, 0);
+    const seq = this.buildHeijunkaSequence(bestCand, consistances, postes, arrivalMins);
+    const simRes = sim.simulate(seq, postes, consistances);
+    const realMs = simRes.makespan;
+    const totalBlocage = simRes.stats?.totalBlocage || 0;
+
+    const rates = {};
+    const postesLoad = {};
+    for (const [pid, capInfo] of Object.entries(caps24h)) {
+      const cap = capInfo.totalMinutes;
+      let used = 0;
+      for (const cid of consIds) {
+        used += (bestCand[cid] || 0) * (loads[cid]?.[pid] || 0.0);
+      }
+      const pct = cap > 0 ? parseFloat(((used / cap) * 100).toFixed(1)) : 0.0;
+      rates[pid] = pct;
+      postesLoad[pid] = {
+        nom: capInfo.nom,
+        usedMinutes: parseFloat(used.toFixed(1)),
+        capacityMinutes: cap,
+        percent: pct,
+        emplacements: capInfo.emplacements
+      };
+    }
+
+    let avgLoad = 0.0;
+    if (activePostes.length > 0) {
+      const sumRates = activePostes.reduce((acc, pid) => acc + (rates[pid] || 0), 0);
+      avgLoad = parseFloat((sumRates / activePostes.length).toFixed(1));
+    }
+
+    let bnId = "";
+    if (activePostes.length > 0) {
+      bnId = activePostes.reduce(
+        (best, pid) => (rates[pid] || 0) > (rates[best] || 0) ? pid : best,
+        activePostes[0]
+      );
+    }
+
+    const stable = (realMs <= arrivalMins + 1440)
+      && (totalBlocage <= 20)
+      && activePostes.every(pid => (rates[pid] || 0) <= 100.0);
+
+    return {
+      success: true,
+      total: tot,
+      mix: bestCand,
+      rates: rates,
+      averageLoad: avgLoad,
+      bottleneckPosteId: bnId,
+      sequence: seq,
+      stable: stable,
+      postesLoad: postesLoad,
+      makespan: realMs,
+      totalBlocage: totalBlocage
+    };
   }
 }
 
