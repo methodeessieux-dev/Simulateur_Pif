@@ -345,6 +345,10 @@ def test_steady_state_cycle_gantt_has_immediate_downstream_activity(workshop_con
         assert 0 <= t["start"] < 1440, f"Task start hors fenêtre journalière: {t['start']}"
         assert 0 < t["end"] <= 1440, f"Task end hors fenêtre journalière: {t['end']}"
         assert t["start"] <= t["end"]
+        assert t.get("openStart") == 0, f"Task openStart doit valoir 0: {t.get('openStart')}"
+        assert t.get("openEnd") == 1440, f"Task openEnd doit valoir 1440: {t.get('openEnd')}"
+        for bs, be in t.get("blocageSegments", []):
+            assert 0 <= bs < be <= 1440, f"Segment de blocage hors limites [0, 1440]: [{bs}, {be}]"
 
     # Postes aval clés qui doivent être immédiatement actifs dès l'ouverture à 06:00 (t=0)
     # grâce aux encours laissés dans les tampons à la fermeture du Jour 2

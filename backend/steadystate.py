@@ -118,6 +118,21 @@ class SteadyStatePlanner:
                 norm_t["duree"] = max(1, norm_end - norm_start)
                 if "departure" in norm_t:
                     norm_t["departure"] = min(1440, max(norm_start, t["departure"] - day_start))
+
+                # Normalisation des segments de blocage dans la fenêtre [0, 1440[
+                normalized_blocage_segments = []
+                for bs, be in t.get("blocageSegments", []):
+                    nbs = max(0, bs - day_start)
+                    nbe = min(1440, be - day_start)
+                    if nbe > nbs:
+                        normalized_blocage_segments.append([nbs, nbe])
+                norm_t["blocageSegments"] = normalized_blocage_segments
+                norm_t["blocage"] = sum(be - bs for bs, be in normalized_blocage_segments)
+
+                # Sur le cycle quotidien 24h en régime établi, la plage de référence active couvre [0, 1440[
+                norm_t["openStart"] = 0
+                norm_t["openEnd"] = 1440
+
                 normalized_tasks.append(norm_t)
 
             normalized_tasks.sort(key=lambda x: (x["start"], x["end"]))
