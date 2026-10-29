@@ -230,3 +230,59 @@ def test_simulate_multi_day_continuous_pipeline_stability(workshop_config):
         assert pinfo["isStable"] is True, f"Le poste {pinfo['nom']} ne doit pas être invalidé par la traîne de fin de période"
 
 
+def test_api_steady_state_mix_endpoint(workshop_config):
+    """Vérifie l'intégration de la route POST /api/idealmix/steadystate."""
+    from app import app
+    client = app.test_client()
+
+    payload = {
+        "consistances": workshop_config["consistances"],
+        "postes": workshop_config["postes"],
+        "constraints": {},
+        "targetRatios": {},
+        "batchArrivalTime": "06:00",
+    }
+
+    resp = client.post("/api/idealmix/steadystate", json=payload)
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["success"] is True
+    assert data["total"] > 0
+    assert isinstance(data["mix"], dict)
+    assert isinstance(data["rates"], dict)
+    assert data["averageLoad"] > 0
+    assert data["bottleneckPosteId"] is not None
+    assert isinstance(data["sequence"], list)
+    assert len(data["sequence"]) == data["total"]
+    assert data["stable"] is True
+
+
+def test_api_steady_state_mix_infeasible(workshop_config):
+    """Vérifie le traitement d'erreur gracieuse pour POST /api/idealmix/steadystate."""
+    from app import app
+    client = app.test_client()
+
+    consistances = workshop_config["consistances"]
+    is1_id = consistances[0]["id"]
+
+    # 1. Quota impossible (100 IS1)
+    payload_infeasible = {
+        "consistances": consistances,
+        "postes": workshop_config["postes"],
+        "constraints": {is1_id: {"min": 100}},
+    }
+    resp_inf = client.post("/api/idealmix/steadystate", json=payload_infeasible)
+    assert resp_inf.status_code == 400
+    data_inf = resp_inf.get_json()
+    assert data_inf["success"] is False
+    assert "error" in data_inf
+
+    # 2. Entrées vides
+    resp_empty = client.post("/api/idealmix/steadystate", json={"consistances": [], "postes": []})
+    assert resp_empty.status_code == 400
+    data_empty = resp_empty.get_json()
+    assert data_empty["success"] is False
+    assert "error" in data_empty
+
+
+

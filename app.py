@@ -294,6 +294,28 @@ def api_idealmix():
         return jsonify({"success": False, "error": str(e)}), 400
 
 
+@app.route("/api/idealmix/steadystate", methods=["POST"])
+def api_idealmix_steadystate():
+    try:
+        payload = request.get_json(force=True) or {}
+        consistances = payload.get("consistances", [])
+        postes = payload.get("postes", [])
+        constraints = payload.get("constraints", {})
+        target_ratios = payload.get("targetRatios") or payload.get("target_ratios") or None
+        batch_arrival_time = payload.get("batchArrivalTime") or payload.get("batch_arrival_time") or "06:00"
+        result = ideal_mix_planner.compute_steady_state_mix(
+            consistances,
+            postes,
+            constraints=constraints,
+            target_ratios=target_ratios,
+            batch_arrival_time=batch_arrival_time,
+        )
+        return jsonify(result), (200 if result.get("success") else 400)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+
+
 
 # ── ROUTES CYCLE DE VIE & STATS LORMAFER ──────────────────────────────────────
 
