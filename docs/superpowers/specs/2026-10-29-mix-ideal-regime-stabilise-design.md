@@ -3,7 +3,7 @@
 **Date :** 29 Octobre 2026  
 **Application :** Simulateur AtEs (Atelier Maintenance Essieux Wagons LORMAFER)  
 **Auteur :** Équipe d'Ingénierie & Pair Programming IA  
-**Statut :** En cours de validation  
+**Statut :** Validé après Builder Check — Prêt pour Approbation  
 
 ---
 
@@ -30,7 +30,7 @@ Créer un **second moteur de Mix Idéal dédié au Régime Stabilisé** capable 
 - **Dimensionnement automatique sur 24h :** Calculer la taille de lot maximale absorbable par l'atelier sur un cycle récurrent de 24h, compte tenu des plages d'ouverture et du nombre de machines de chaque poste.
 - **Maximisation de la charge par opération :** Déterminer la ventilation qui sollicite au maximum l'ensemble des postes de travail, évitant de laisser des équipements spécialisés à l'arrêt.
 - **Prise en compte des contraintes utilisateur :** Permettre de figer des proportions cibles (ex: 70% IS1 / 30% IS2) ou des quotas min/max si souhaité.
-- **Séquencement régulier (Heijunka) :** Générer une séquence quotidienne entrelacée optimale (IS1 / IS2) minimisant les risques de saturation des tampons amont.
+- **Séquencement régulier (Heijunka) :** Générer une séquence quotidienne entrelacée optimale (IS1 / IS2) avec maintien strict d'un espacement régulier entre essieux IS2 pour ne jamais saturer le tampon de la grenailleuse.
 - **Simulation et validation 5 jours :** Visualiser le comportement en régime établi (Gantt cyclique quotidien, tableau de saturation des postes sur 5 jours et suivi des encours).
 - **Double compatibilité logicielle :** Fonctionnement 100 % autonome côté client (JavaScript) et via l'API REST Flask côté serveur (Python).
 
@@ -39,7 +39,7 @@ Créer un **second moteur de Mix Idéal dédié au Régime Stabilisé** capable 
 - Pas de modélisation de pannes aléatoires ou d'aléas stochastiques (le modèle reste un simulateur d'ordonnancement à événements discrets déterministe).
 
 ### 2.3 Anti-Objectifs (Ce qui constituerait un échec)
-- Proposer une taille de lot qui dépasse la capacité utile de 24h d'un poste quelconque, ce qui provoquerait une accumulation infinie d'encours au fil des jours.
+- Proposer une taille de lot qui dépasse la capacité utile de 24h d'un poste quelconque ou engorge les tampons, ce qui provoquerait une accumulation infinie d'encours au fil des jours.
 - Négliger les révisions lourdes (IS2) sous prétexte qu'elles consomment plus de temps, car l'exigence métier explicite est de saturer au mieux toutes les opérations.
 
 ---
@@ -59,13 +59,17 @@ Créer un **second moteur de Mix Idéal dédié au Régime Stabilisé** capable 
   - $x_c \in \mathbb{N}$ : nombre entier d'essieux de consistance $c$ dans le lot quotidien récurrent.
   - Taille totale du lot : $N = \sum_{c \in C} x_c$.
 
-### 3.2 Formulation de l'Optimisation (MILP)
+### 3.2 Formulation Hybride : MILP de Répartition + Calibrage par Simulation
+
+Le calcul s'exécute en **deux étapes indissociables** :
+
+#### Étape 1 : MILP pour trouver la répartition optimale (Mix & Ratios)
 L'objectif est de maximiser la somme des taux de charge de tous les postes opérationnels, avec un terme secondaire de débit :
 $$\max_{x_1, \dots, x_K} \quad \Phi(x) = \sum_{p \in P, \text{Capacité}_p > 0} \frac{\sum_{c \in C} x_c \cdot T_{c, p}}{\text{Capacité}_{24h, p}} + \epsilon \sum_{c \in C} x_c$$
 *(avec $\epsilon = 10^{-4}$ pour départager les solutions à charge égale).*
 
 **Sous les contraintes :**
-1. **Non-dérive journalière (stabilité du cycle de 24h) :**
+1. **Capacité journalière théorique par poste :**
    $$\sum_{c \in C} x_c \cdot T_{c, p} \le \text{Capacité}_{24h, p} \quad \forall p \in P$$
 2. **Quotas minimaux et maximaux configurés :**
    $$x_c \ge \text{Min}_c \quad \text{et} \quad x_c \le \text{Max}_c \quad \forall c \in C$$
@@ -74,18 +78,24 @@ $$\max_{x_1, \dots, x_K} \quad \Phi(x) = \sum_{p \in P, \text{Capacité}_p > 0} 
 4. **Intégrité :**
    $$x_c \in \mathbb{N}$$
 
-### 3.3 Séquencement Cyclique Heijunka
-Une fois le vecteur optimal $x^* = (x_1^*, \dots, x_K^*)$ obtenu :
-1. **Entrelacement régulier (Golden Ratio / Bresenham) :**
-   Pour éviter d'injecter tous les IS2 d'un coup (ce qui saturerait le tampon de la grenailleuse), les essieux sont distribués de façon uniforme sur les $N$ positions du lot quotidien.
-2. **Optimisation locale (NEH / Flowshop) :**
-   Raffinement de l'ordre d'injection pour minimiser le temps de traversée du lot et éliminer les blocages amont.
+#### Étape 2 : Calibrage dynamique de la taille du lot via le simulateur d'atelier
+Le MILP statique identifie la composition relative idéale (ex: 60% IS1 / 40% IS2).  
+Cependant, compte tenu des capacités tampons finies (ex: tampon Grenaillage = 4, tampon Remontage = 4) et des décalages d'horaires d'ouverture (Remontage fermé à 13:15 vs 21:15 pour les autres postes), un dimensionnement purement statique provoquerait des blocages amont.  
+Le solveur exécute donc une **validation instantanée par recherche binaire sur l'échelle $N$** couplée à `simulator.simulate` : il calibre la taille maximale $N$ telle que la simulation événementielle confirme l'absence de saturation bloquante des tampons et le respect strict du débit journalier.
 
-### 3.4 Simulation & Preuve de Stabilité sur 5 Jours
-Le lot ordonnancé est simulé avec 5 occurrences consécutives ($t = 0, 1440, 2880, 4320, 5760$ min).
-Le moteur vérifie que :
-- Le nombre d'essieux terminés par jour atteint le régime permanent dès le Jour 2.
-- Les niveaux de stock dans les tampons reviennent à un état périodique identique à chaque début de vacation.
+### 3.3 Séquencement Cyclique Heijunka (Espacement Régulier Protégé)
+Une fois le vecteur optimal $x^* = (x_1^*, \dots, x_K^*)$ obtenu :
+1. **Entrelacement régulier (Bresenham / Golden Ratio) :**
+   Les essieux IS2 sont espacés de manière strictement uniforme au sein du lot avec un intervalle garanti $I \ge \lfloor N / x_{\text{IS2}} \rfloor$. Cela empêche tout afflux groupé d'IS2 devant la grenailleuse et protège le tampon amont de 4 places.
+2. **Optimisation locale conditionnelle :**
+   L'ordonnancement n'applique pas de réarrangement global NEH (qui détruirait l'entrelacement), mais uniquement des ajustements de positions préservant l'espacement protecteur entre consistances distinctes.
+
+### 3.4 Évaluation Réaliste de la Stabilité sur 5 Jours
+Dans un flux continu d'atelier (pipeline de 12 postes étalé sur 15h), le lot injecté le Jour 5 au matin termine naturellement ses dernières étapes au Jour 6.  
+La fonction de stabilité multi-jours est mise à niveau pour évaluer la **véritable stabilité de régime permanent** :
+- **Critère 1 (Conservation de flux) :** Pour tout jour $J \in \{2, 3, 4, 5\}$, le débit sortant quotidien doit égaler le débit entrant ($\text{Sorties}_J = N$).
+- **Critère 2 (Encours borné et périodique) :** Le volume d'essieux restant dans les tampons en fin de journée $J$ n'augmente pas d'un jour sur l'autre ($\text{Encours}_{J+1} \le \text{Encours}_J$).
+*(Remplacement de l'ancien critère rigide `any(t.end > 7200 min)` qui déclarait à tort instables les flux continus équilibrés).*
 
 ---
 
@@ -97,7 +107,7 @@ Dans l'en-tête de l'onglet `Mix Idéal`, un sélecteur à deux boutons permet d
   - Horizon en jours ou automatique, contrainte de fin stricte avant l'heure de fermeture du dernier jour.
 - **Mode 2 : `🔄 Régime Stabilisé (Lot Quotidien 24h)`** *(nouveau mode)*
   - Horizon fixé sur une rotation de 24h.
-  - Champ de saisie : **Heure d'arrivée du lot** (défaut : `06:00`).
+  - Champ de saisie : **Heure d'arrivée du lot** (défaut : `06:00`, synchronisée avec l'ouverture du poste 1 Démontage).
   - Option de répartition : « Maximisation automatique de la charge de chaque opération » (défaut) OU « Proportions cibles / Quotas ».
 
 ### 4.2 Affichage des Résultats du Lot Quotidien
@@ -108,10 +118,9 @@ Dans l'en-tête de l'onglet `Mix Idéal`, un sélecteur à deux boutons permet d
 - **Composition du lot :**
   - Répartition par consistance avec jauges et pourcentages (ex : 11 IS1 [69 %], 5 IS2 [31 %]).
 - **Séquencement quotidien Heijunka :**
-  - Affichage visuel du ruban de passage ordonnancé pour le lot du matin (ex : `IS1` $\to$ `IS2` $\to$ `IS1` $\to$ `IS1` $\to$ `IS2` ...).
+  - Ruban visuel de passage ordonnancé pour le lot du matin (ex : `IS1` $\to$ `IS2` $\to$ `IS1` $\to$ `IS1` $\to$ `IS2` ...).
 - **Actions disponibles :**
-  - `▶️ Simuler en Régime Stabilisé (5 Jours)` : Lance la simulation 5 jours et affiche directement le tableau de bord de stabilité et de saturation des postes.
-  - `📋 Injecter dans l'onglet Régime Stabilisé` : Transfère automatiquement ces quantités comme objectifs dans l'onglet 4.
+  - `▶️ Simuler en Régime Stabilisé (5 Jours)` : Transfère instantanément le lot calculé vers l'onglet 4 (Régime Stabilisé), commute l'affichage sur l'onglet 4 et lance la simulation multi-jours 5 jours complète avec affichage du tableau de saturation et du Gantt.
 
 ### 4.3 Passerelle depuis l'Onglet Régime Stabilisé
 Dans l'onglet `Régime Stabilisé`, ajout d'un bouton d'action au-dessus des champs d'objectifs journaliers :
@@ -126,7 +135,7 @@ Pour garantir le respect du Mode A (100 % autonome dans le navigateur sans serve
 ```
 ┌───────────────────────────────────────────────────────────────────────────────┐
 │                                   FRONTEND                                    │
-│  index.html          : Sélecteur de mode Mix Idéal, visualiseur de lot 24h    │
+│  index.html          : Sélecteur de mode Mix Idéal, ruban Heijunka            │
 │  js/idealmix.js      : Méthode computeSteadyStateMix(consistances, postes)    │
 │  js/steadystate.js   : Bouton d'importation "Calculer le Lot Idéal"           │
 └──────────────────────────────────────┬────────────────────────────────────────┘
@@ -135,7 +144,7 @@ Pour garantir le respect du Mode A (100 % autonome dans le navigateur sans serve
 ┌───────────────────────────────────────────────────────────────────────────────┐
 │                                BACKEND PYTHON                                 │
 │  backend/idealmix.py    : IdealMixPlanner.compute_steady_state_mix(...)        │
-│  backend/steadystate.py : Intégration du dimensionnement automatique          │
+│  backend/steadystate.py : Refactorisation de la vérification de stabilité     │
 │  app.py                 : Route POST /api/idealmix/steadystate                │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -155,13 +164,13 @@ Pour garantir le respect du Mode A (100 % autonome dans le navigateur sans serve
 ### 7.1 Tests Automatisés (Pytest)
 Fichier dédié `tests/test_idealmix_steadystate.py` :
 1. `test_steady_state_mix_unconstrained_maximizes_all_operations` : Vérifie qu'en l'absence de contrainte, le solveur incorpore des essieux IS2 pour faire monter la charge des postes spécifiques (grenaillage).
-2. `test_steady_state_mix_respects_24h_capacity` : Vérifie qu'aucun poste ne dépasse 100% de charge sur la rotation de 24h.
+2. `test_steady_state_mix_respects_24h_capacity` : Vérifie qu'aucun poste ne dépasse 100% de charge sur la rotation de 24h et que les tampons ne saturent pas.
 3. `test_steady_state_mix_with_target_ratios` : Vérifie le respect des quotas ou ratios imposés par l'utilisateur.
-4. `test_steady_state_heijunka_sequencing` : Vérifie que le séquencement produit alterne correctement les types d'essieux.
+4. `test_steady_state_heijunka_sequencing` : Vérifie que le séquencement produit espace régulièrement les IS2 sans les regrouper.
 5. `test_api_steady_state_mix_endpoint` : Valide la route Flask `POST /api/idealmix/steadystate`.
 
 ### 7.2 Critères d'Acceptation Utilisateur
 1. Dans l'onglet *Mix Idéal*, le basculement vers le mode *Régime Stabilisé (Lot Quotidien 24h)* est immédiat.
 2. Le clic sur *Calculer le Mix* affiche en moins de 50 ms la taille du lot quotidien $N$, sa ventilation IS1/IS2 et l'ordre d'injection Heijunka.
-3. Le bouton *Simuler en Régime Stabilisé (5 Jours)* affiche le comportement dynamique sans dérive d'encours.
+3. Le bouton *Simuler en Régime Stabilisé (5 Jours)* bascule vers l'onglet Régime Stabilisé et affiche le comportement dynamique sans dérive d'encours.
 4. Dans l'onglet *Régime Stabilisé*, le bouton *Calculer le Lot Idéal* pré-remplit les objectifs sans erreur.
