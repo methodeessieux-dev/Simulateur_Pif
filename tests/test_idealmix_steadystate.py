@@ -8,6 +8,7 @@ import copy
 import pytest
 from backend.idealmix import IdealMixPlanner
 from backend.simulator import simulator
+from backend.steadystate import steady_state_planner
 
 
 @pytest.fixture
@@ -146,4 +147,86 @@ def test_steady_state_mix_empty_inputs():
     res = planner.compute_steady_state_mix([], [])
     assert res["success"] is False
     assert res["total"] == 0
+
+
+def test_heijunka_interleaving_spaces_is2(workshop_config):
+    """
+    Vérifie que le séquencement Heijunka (Bresenham) espace les essieux IS2 de façon régulière,
+    interdit les regroupements consécutifs d'IS2 lorsque le ratio le permet,
+    et injecte tous les attributs requis pour le simulateur.
+    """
+    planner = IdealMixPlanner()
+    consistances = workshop_config["consistances"]
+    is1_id = consistances[0]["id"]
+    is2_id = consistances[1]["id"]
+
+    # Cas 1 : 12 IS1 et 4 IS2 (Total 16, ratio 3:1)
+    mix_12_4 = {is1_id: 12, is2_id: 4}
+    seq_12_4 = planner.build_heijunka_sequence(mix_12_4, consistances)
+    assert len(seq_12_4) == 16
+
+    # Vérification des attributs de chaque essieu
+    for i, ax in enumerate(seq_12_4):
+        assert "id" in ax and ax["id"]
+        assert "nom" in ax and ax["nom"]
+        assert ax["consistanceId"] in (is1_id, is2_id)
+        assert "arrivalTime" in ax
+
+    is2_idx_12_4 = [i for i, ax in enumerate(seq_12_4) if ax["consistanceId"] == is2_id]
+    assert len(is2_idx_12_4) == 4
+
+    # Pas d'IS2 consécutifs
+    for k in range(len(is2_idx_12_4) - 1):
+        assert is2_idx_12_4[k + 1] - is2_idx_12_4[k] > 1, "Les essieux IS2 ne doivent pas être consécutifs"
+
+    # Espacement strictement régulier (pas de 4 dans un lot de 16 avec 4 IS2)
+    spacings_12_4 = [is2_idx_12_4[k + 1] - is2_idx_12_4[k] for k in range(len(is2_idx_12_4) - 1)]
+    assert all(s == 4 for s in spacings_12_4), f"Espacements non uniformes : {spacings_12_4}"
+
+    # Cas 2 : 11 IS1 et 5 IS2 (Total 16, ratio 2.2:1)
+    mix_11_5 = {is1_id: 11, is2_id: 5}
+    seq_11_5 = planner.build_heijunka_sequence(mix_11_5, consistances)
+    assert len(seq_11_5) == 16
+    is2_idx_11_5 = [i for i, ax in enumerate(seq_11_5) if ax["consistanceId"] == is2_id]
+    assert len(is2_idx_11_5) == 5
+
+    # Aucun IS2 consécutif : intervalle minimum >= 3 (au moins 2 IS1 intercalés)
+    for k in range(len(is2_idx_11_5) - 1):
+        diff = is2_idx_11_5[k + 1] - is2_idx_11_5[k]
+        assert diff >= 3, f"IS2 trop rapprochés (diff={diff})"
+        assert diff <= 4, f"IS2 trop espacés (diff={diff})"
+
+
+def test_simulate_multi_day_continuous_pipeline_stability(workshop_config):
+    """
+    Vérifie qu'un lot quotidien équilibré sur 5 jours en flux continu est diagnostiqué
+    STABLE par simulate_multi_day même si les dernières opérations du Jour 5 se terminent
+    naturellement après 7200 min (traîne normale d'atelier en flux continu).
+    """
+    postes = workshop_config["postes"]
+    consistances = workshop_config["consistances"]
+    is1_id = consistances[0]["id"]
+    is2_id = consistances[1]["id"]
+
+    # Lot quotidien équilibré de 22 essieux (16 IS1 + 6 IS2)
+    # Les postes sont tous sous 100% de saturation (Reprofilage ~75%, Contrôle final ~36%)
+    # Mais le Contrôle final fermant à 13:15 le Jour 5, les dernières opérations se terminent le matin du Jour 6 (t > 7200 min).
+    target_obj = {is1_id: 16, is2_id: 6}
+    res = steady_state_planner.simulate_multi_day(target_obj, 24, postes, consistances, sim_days=5, auto_preload=False)
+
+    assert res["totalAxlesSimulated"] == 110
+    tasks = res["tasks"]
+
+    # 1. Vérifier que la traîne naturelle dépasse bien 7200 min (condition du test de flux continu)
+    has_tasks_after_7200 = any(t["end"] > 7200 for t in tasks)
+    assert has_tasks_after_7200 is True, "Le test requiert que des tâches s'étalent au-delà de 7200 min"
+
+    # 2. Critère de stabilité : le diagnostic global doit être STABLE (pas de faux positif)
+    assert res["isStable"] is True, "Le régime stabilisé doit être STABLE malgré les tâches achevées après 7200 min"
+
+    # 3. Chaque poste doit être validé stable car aucune charge ne dépasse 100%
+    for pid, pinfo in res["saturationByPoste"].items():
+        assert pinfo["saturationRate"] <= 100, f"Le poste {pinfo['nom']} est saturé à {pinfo['saturationRate']}% > 100%"
+        assert pinfo["isStable"] is True, f"Le poste {pinfo['nom']} ne doit pas être invalidé par la traîne de fin de période"
+
 

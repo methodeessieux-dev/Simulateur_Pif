@@ -197,7 +197,6 @@ class SteadyStatePlanner:
         tasks = sim_result["tasks"]
 
         saturation_by_poste = {}
-        is_stable = True
 
         for p in postes:
             p_tasks = [t for t in tasks if t["posteId"] == p["id"]]
@@ -215,9 +214,7 @@ class SteadyStatePlanner:
             )
 
             ends_after_period = any(t["end"] > total_minutes for t in p_tasks)
-            poste_stable = (saturation_rate <= 100) and (not ends_after_period)
-            if not poste_stable:
-                is_stable = False
+            poste_stable = (saturation_rate <= 100)
 
             saturation_by_poste[p["id"]] = {
                 "nom": p["nom"],
@@ -227,6 +224,59 @@ class SteadyStatePlanner:
                 "isStable": poste_stable,
                 "endsAfterPeriod": ends_after_period,
             }
+
+        # Diagnostic de stabilité en régime permanent (flux continu multi-jours) :
+        # 1. Tous les postes doivent présenter une charge <= 100% de leur capacité d'ouverture.
+        # 2. Conservation du débit et encours borné :
+        #    - L'encours journalier (WIP) ne doit pas diverger d'un jour sur l'autre (J >= 2)
+        #    - L'intervalle de complétion des lots successifs ne doit pas dériver
+        all_postes_stable = all(p_info["isStable"] for p_info in saturation_by_poste.values())
+        is_stable = all_postes_stable
+
+        if is_stable and total_batches > 1:
+            axle_ends = {}
+            for t in tasks:
+                ax_id = t["essieuxId"]
+                axle_ends[ax_id] = max(axle_ends.get(ax_id, 0), t["end"])
+
+            # Suivi des encours (WIP) à chaque jalon quotidien J (t = J * 1440)
+            daily_wip = []
+            for j in range(1, sim_days + 1):
+                t_j = j * 1440
+                wip_j = sum(
+                    1 for ax in axles_list
+                    if ax.get("arrivalTime", 0) < t_j and axle_ends.get(ax["id"], 0) > t_j
+                )
+                daily_wip.append(wip_j)
+
+            # Vérification encours borné : en régime permanent (J >= 2), l'encours ne doit pas dériver
+            wip_exploding = False
+            if len(daily_wip) >= 3:
+                for j in range(2, len(daily_wip)):
+                    if daily_wip[j] - daily_wip[j - 1] > 2:
+                        wip_exploding = True
+                        break
+
+            # Dérive d'espacement des fins de lots successifs
+            batch_ends = []
+            for b in range(total_batches):
+                b_ends = [
+                    axle_ends[ax["id"]]
+                    for ax in axles_list
+                    if ax["id"].startswith(f"ess_ss_multiday_{b}_") and ax["id"] in axle_ends
+                ]
+                if b_ends:
+                    batch_ends.append(max(b_ends))
+
+            batch_drift = False
+            if len(batch_ends) >= 2:
+                for b in range(1, len(batch_ends)):
+                    if (batch_ends[b] - batch_ends[b - 1]) > batch_interval_minutes * 1.35:
+                        batch_drift = True
+                        break
+
+            if wip_exploding or batch_drift:
+                is_stable = False
 
         return {
             "tasks": tasks,
@@ -239,6 +289,29 @@ class SteadyStatePlanner:
     def _optimize_batch_sequence_local(self, batch_axles: list, postes: list, consistances: list) -> list:
         if len(batch_axles) <= 1:
             return batch_axles
+
+        # Si le lot contient plusieurs consistances, appliquer l'entrelacement Heijunka (Bresenham)
+        # pour garantir l'espacement protecteur régulier entre consistances (IS2) sans blocage machine.
+        c_counts = {}
+        for ax in batch_axles:
+            cid = ax["consistanceId"]
+            c_counts[cid] = c_counts.get(cid, 0) + 1
+
+        if len(c_counts) > 1:
+            from backend.idealmix import ideal_mix_planner
+            heijunka_pattern = ideal_mix_planner.build_heijunka_sequence(c_counts, consistances, postes)
+            by_cons = {cid: [] for cid in c_counts}
+            for ax in batch_axles:
+                by_cons[ax["consistanceId"]].append(ax)
+            result = []
+            for item in heijunka_pattern:
+                cid = item["consistanceId"]
+                if by_cons.get(cid):
+                    result.append(by_cons[cid].pop(0))
+            for cid, remaining in by_cons.items():
+                result.extend(remaining)
+            return result
+
         virtual_postes = [{**p, "openStart": "00:00", "openEnd": "24:00"} for p in postes]
         res = optimizer.neh(batch_axles, virtual_postes, consistances, {})
         arrival_time = batch_axles[0].get("arrivalTime", 0)
