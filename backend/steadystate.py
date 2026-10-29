@@ -77,13 +77,88 @@ class SteadyStatePlanner:
         optimized_sequence: list,
         postes: list,
         consistances: list,
-        start_hour_str: str = "07:00",
+        start_hour_str: str = "06:00",
         freeze_start_hour: bool = True,
         auto_preload: bool = False,
         target_obj: dict | None = None,
+        steady_state_day: int = 3,
     ) -> dict:
-        if not optimized_sequence:
-            return {"postesHours": {}, "makespan": 0, "tasks": []}
+        if not optimized_sequence and not target_obj:
+            return {"postesHours": {}, "makespan": 0, "tasks": [], "day": 1}
+
+        # En régime stabilisé multi-jours (Day >= 2), extraire le cycle quotidien type du Jour J (défaut: Jour 3)
+        if target_obj and any(int(v or 0) > 0 for v in target_obj.values()) and steady_state_day and steady_state_day >= 2:
+            earliest_poste_open = min(
+                (parse_time_to_minutes(p.get("openStart", "06:00")) for p in postes if p.get("openStart")),
+                default=parse_time_to_minutes(start_hour_str)
+            )
+            base_minutes = min(parse_time_to_minutes(start_hour_str), earliest_poste_open)
+
+            sim_days = max(3, steady_state_day)
+            multi_sim = self.simulate_multi_day(
+                target_obj,
+                24,
+                postes,
+                consistances,
+                sim_days=sim_days,
+                auto_preload=auto_preload,
+            )
+
+            day_start = (steady_state_day - 1) * 1440 + base_minutes
+            day_end = day_start + 1440
+
+            day_tasks = [t for t in multi_sim["tasks"] if t["start"] < day_end and t["end"] > day_start]
+            normalized_tasks = []
+            for t in day_tasks:
+                norm_t = dict(t)
+                norm_start = max(0, t["start"] - day_start)
+                norm_end = min(1440, t["end"] - day_start)
+                norm_t["start"] = norm_start
+                norm_t["end"] = norm_end
+                norm_t["duree"] = max(1, norm_end - norm_start)
+                if "departure" in norm_t:
+                    norm_t["departure"] = min(1440, max(norm_start, t["departure"] - day_start))
+                normalized_tasks.append(norm_t)
+
+            normalized_tasks.sort(key=lambda x: (x["start"], x["end"]))
+
+            postes_hours = {}
+            for p in postes:
+                p_tasks = [t for t in normalized_tasks if t["posteId"] == p["id"]]
+                if not p_tasks:
+                    postes_hours[p["id"]] = {
+                        "active": False,
+                        "openStart": self._format_minutes_to_time(base_minutes),
+                        "openEnd": self._format_minutes_to_time(base_minutes),
+                        "duration": 0,
+                        "startMin": base_minutes,
+                        "endMin": base_minutes,
+                    }
+                    continue
+
+                start_min_rel = 0 if freeze_start_hour else min(t["start"] for t in p_tasks)
+                end_min_rel = max(t["end"] for t in p_tasks)
+                duration = max(0, end_min_rel - start_min_rel)
+
+                abs_start = base_minutes + start_min_rel
+                abs_end = base_minutes + end_min_rel
+
+                postes_hours[p["id"]] = {
+                    "active": True,
+                    "openStart": self._format_minutes_to_time(abs_start),
+                    "openEnd": self._format_minutes_to_time(abs_end),
+                    "duration": duration,
+                    "startMin": abs_start,
+                    "endMin": abs_end,
+                }
+
+            makespan = max((t["end"] for t in normalized_tasks), default=0)
+            return {
+                "postesHours": postes_hours,
+                "makespan": makespan,
+                "tasks": normalized_tasks,
+                "day": steady_state_day,
+            }
 
         virtual_postes = [
             {**p, "openStart": "00:00", "openEnd": "24:00"}
@@ -133,6 +208,7 @@ class SteadyStatePlanner:
             "postesHours": postes_hours,
             "makespan": sim_result["makespan"],
             "tasks": tasks,
+            "day": 1,
         }
 
     def simulate_multi_day(

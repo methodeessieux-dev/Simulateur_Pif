@@ -309,4 +309,66 @@ def test_api_steady_state_mix_infeasible(workshop_config):
     assert "error" in data_empty
 
 
+def test_steady_state_cycle_gantt_has_immediate_downstream_activity(workshop_config):
+    """
+    Vérifie que lors du calcul des heures et tâches idéales en régime permanent avec target_obj,
+    l'extraction du cycle du Jour 3 comporte des tâches actives dès t=0 (06:00) sur les postes aval
+    (ex: Reprofilage, Grenaillage, Remontage) grâce aux encours de la veille.
+    """
+    postes = workshop_config["postes"]
+    consistances = workshop_config["consistances"]
+
+    planner = IdealMixPlanner()
+    mix_res = planner.compute_steady_state_mix(consistances, postes)
+    assert mix_res["success"] is True
+    target_obj = mix_res["mix"]
+    daily_sequence = mix_res["sequence"]
+
+    hours_res = steady_state_planner.calculate_ideal_hours(
+        daily_sequence,
+        postes,
+        consistances,
+        start_hour_str="06:00",
+        freeze_start_hour=True,
+        auto_preload=False,
+        target_obj=target_obj,
+        steady_state_day=3,
+    )
+
+    assert hours_res is not None
+    assert hours_res.get("day") == 3, "Le cycle extrait doit indiquer le Jour 3 (régime permanent)"
+    tasks = hours_res.get("tasks", [])
+    assert len(tasks) > 0, "Le cycle du Jour 3 doit comporter des tâches"
+
+    # Toutes les tâches normalisées doivent se situer dans la fenêtre [0, 1440[
+    for t in tasks:
+        assert 0 <= t["start"] < 1440, f"Task start hors fenêtre journalière: {t['start']}"
+        assert 0 < t["end"] <= 1440, f"Task end hors fenêtre journalière: {t['end']}"
+        assert t["start"] <= t["end"]
+
+    # Postes aval clés qui doivent être immédiatement actifs dès l'ouverture à 06:00 (t=0)
+    # grâce aux encours laissés dans les tampons à la fermeture du Jour 2
+    downstream_keywords = ["Remontage", "Reprofilage", "Contrôle final"]
+    immediate_tasks = [
+        t for t in tasks
+        if t["start"] == 0 and any(kw in t["posteNom"] for kw in downstream_keywords)
+    ]
+
+    assert len(immediate_tasks) > 0, (
+        "En régime permanent établi (Jour 3), les postes aval doivent traiter les encours "
+        "de la veille dès l'ouverture à 06:00 (t=0 min)."
+    )
+
+    # Vérification que le dictionnaire des heures recommandées est valide
+    postes_hours = hours_res.get("postesHours", {})
+    assert len(postes_hours) > 0
+    for p in postes:
+        assert p["id"] in postes_hours
+        ph = postes_hours[p["id"]]
+        assert "active" in ph
+        assert "openStart" in ph
+        assert "openEnd" in ph
+
+
+
 
