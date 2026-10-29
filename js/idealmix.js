@@ -8,6 +8,13 @@
 class IdealMixOptimizer {
   constructor() {
     this.constraints = {}; // { [consId]: { min: 0, max: null } }
+    this.mode = 'classic'; // 'classic' | 'steadystate'
+    this.lastSteadyStateResult = null;
+  }
+
+  setMode(mode) {
+    this.mode = (mode === 'steadystate' || mode === 'steady_state') ? 'steadystate' : 'classic';
+    return this.mode;
   }
 
   getSimulator() {
@@ -192,7 +199,20 @@ class IdealMixOptimizer {
     return essieux;
   }
 
-  calculate(consistances, postes, constraints = {}, horizonDays = 'auto') {
+  calculate(consistances, postes, constraints = {}, horizonDays = 'auto', options = {}) {
+    const activeMode = options?.mode || (horizonDays === 'steadystate' ? 'steadystate' : this.mode) || 'classic';
+    if (activeMode === 'steadystate') {
+      const res = this.computeSteadyStateMix(
+        consistances,
+        postes,
+        constraints,
+        options?.targetRatios || null,
+        options?.batchArrivalTime || "06:00"
+      );
+      this.lastSteadyStateResult = res;
+      return res;
+    }
+
     if (!consistances || consistances.length === 0 || !postes || postes.length === 0) {
       return { success: false, error: "Configuration incomplète.", mix: {}, total: 0 };
     }
@@ -567,8 +587,20 @@ class IdealMixOptimizer {
     return this.buildSequence(mix, consistances, pList || []);
   }
 
-  computeIdealMix(consistances, postes, constraints = {}, horizonDays = 'auto') {
-    return this.calculate(consistances, postes, constraints, horizonDays);
+  computeIdealMix(consistances, postes, constraints = {}, horizonDays = 'auto', options = {}) {
+    const activeMode = options?.mode || (horizonDays === 'steadystate' ? 'steadystate' : this.mode) || 'classic';
+    if (activeMode === 'steadystate') {
+      const res = this.computeSteadyStateMix(
+        consistances,
+        postes,
+        constraints,
+        options?.targetRatios || null,
+        options?.batchArrivalTime || "06:00"
+      );
+      this.lastSteadyStateResult = res;
+      return res;
+    }
+    return this.calculate(consistances, postes, constraints, horizonDays, options);
   }
 
   /**
@@ -872,7 +904,7 @@ class IdealMixOptimizer {
       && (totalBlocage <= 20)
       && activePostes.every(pid => (rates[pid] || 0) <= 100.0);
 
-    return {
+    const res = {
       success: true,
       total: tot,
       mix: bestCand,
@@ -885,11 +917,203 @@ class IdealMixOptimizer {
       makespan: realMs,
       totalBlocage: totalBlocage
     };
+    this.lastSteadyStateResult = res;
+    return res;
+  }
+
+  /**
+   * Rendu visuel du ruban Heijunka (pastilles ordonnancées avec couleur et nom)
+   */
+  renderHeijunkaRibbon(sequence, consistances) {
+    if (typeof document === 'undefined') return;
+    const ribbonEl = document.getElementById('ideal-mix-heijunka-ribbon');
+    if (!ribbonEl) return;
+
+    if (!sequence || sequence.length === 0) {
+      ribbonEl.innerHTML = '<span style="font-size:0.8rem; color:var(--text-muted);">Aucune séquence générée.</span>';
+      return;
+    }
+
+    const cMap = {};
+    (consistances || []).forEach(c => { cMap[c.id] = c; });
+
+    ribbonEl.innerHTML = sequence.map((e, i) => {
+      const c = cMap[e.consistanceId] || { couleur: '#0284c7', nom: '?' };
+      return `
+        <span class="seq-badge" style="border-color:${c.couleur}; color:var(--lf-text); background:#ffffff; box-shadow:0 1px 2px rgba(0,0,0,0.04); display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:20px; font-size:0.78rem; font-weight:600;">
+          <span class="seq-num" style="width:18px; height:18px; border-radius:50%; background:${c.couleur}22; color:${c.couleur}; display:inline-flex; align-items:center; justify-content:center; font-size:10px; font-weight:700;">${i + 1}</span>
+          <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${c.couleur};"></span>
+          <b>${e.nom}</b>
+        </span>
+      `;
+    }).join('<span class="seq-arrow" style="font-weight:700; color:#94a3b8; font-size:0.85rem; margin:0 2px;">→</span>');
+  }
+
+  /**
+   * Transfère le lot calculé vers l'onglet Régime Stabilisé et déclenche la simulation 5 jours.
+   */
+  applySteadyStateMixToPlanner() {
+    const lastRes = this.lastSteadyStateResult || (typeof window !== 'undefined' && window.app?._lastMixResult);
+    if (!lastRes || !lastRes.mix || lastRes.total === 0) {
+      if (typeof window !== 'undefined' && window.app?._toast) {
+        window.app._toast('Aucun lot idéal en régime stabilisé à appliquer.', 'error');
+      }
+      return;
+    }
+
+    const arrivalInput = (typeof document !== 'undefined') ? document.getElementById('ideal-mix-ss-arrival') : null;
+    const arrivalTimeStr = arrivalInput ? arrivalInput.value : '06:00';
+
+    // 1. Basculer vers l'onglet Régime Stabilisé
+    if (typeof window !== 'undefined') {
+      if (typeof window.switchTab === 'function') {
+        window.switchTab('steady-state');
+      } else if (window.app && typeof window.app.switchTab === 'function') {
+        window.app.switchTab('steady-state');
+      }
+    }
+
+    // 2. Mettre à jour les contrôles de l'onglet Régime Stabilisé
+    if (typeof document !== 'undefined') {
+      const freqSelect = document.getElementById('ss-frequency');
+      if (freqSelect) freqSelect.value = '24';
+      const startHourInput = document.getElementById('ss-start-hour');
+      if (startHourInput) startHourInput.value = arrivalTimeStr;
+
+      // 3. Remplir les inputs d'objectifs journaliers
+      const container = document.getElementById('ss-targets-inputs');
+      if (container) {
+        for (const [cid, qty] of Object.entries(lastRes.mix)) {
+          const inp = container.querySelector(`.ss-target-row-input[data-cons-id="${cid}"]`);
+          if (inp) inp.value = qty;
+        }
+      }
+    }
+
+    if (typeof window !== 'undefined' && window.app?._toast) {
+      window.app._toast(`Lot quotidien de ${lastRes.total} essieux injecté en Régime Stabilisé !`, 'success');
+    }
+
+    // 4. Déclencher la simulation multi-jours dans SteadyStatePlanner
+    if (typeof window !== 'undefined' && window.steadyStatePlanner && typeof window.steadyStatePlanner.planify === 'function') {
+      window.steadyStatePlanner.planify(lastRes.mix);
+    }
+  }
+
+  /**
+   * Câble les écouteurs d'événements pour le sélecteur de mode et les contrôles IHM
+   */
+  bindUI() {
+    if (typeof document === 'undefined') return;
+
+    const btnClassic = document.getElementById('btn-mode-classic');
+    const btnSS = document.getElementById('btn-mode-steadystate');
+    const horizonContainer = document.getElementById('ideal-mix-horizon-container');
+    const ssSettingsContainer = document.getElementById('ideal-mix-ss-settings-container');
+    const applyClassicBtn = document.getElementById('btn-apply-and-simulate-mix');
+    const applySSBtn = document.getElementById('btn-apply-steadystate-mix');
+    const heijunkaContainer = document.getElementById('ideal-mix-heijunka-container');
+    const panel1Title = document.getElementById('ideal-mix-panel1-title');
+    const panel1Desc = document.getElementById('ideal-mix-constraints-desc');
+
+    const updateModeUI = (mode) => {
+      this.mode = mode;
+      if (btnClassic && btnSS) {
+        if (mode === 'classic') {
+          btnClassic.classList.add('active');
+          btnSS.classList.remove('active');
+          btnClassic.style.background = 'var(--lf-card, #ffffff)';
+          btnClassic.style.color = 'var(--lf-blue-primary, #0284c7)';
+          btnClassic.style.boxShadow = '0 1px 3px rgba(0,0,0,0.1)';
+          btnSS.style.background = 'transparent';
+          btnSS.style.color = 'var(--text-secondary)';
+          btnSS.style.boxShadow = 'none';
+        } else {
+          btnSS.classList.add('active');
+          btnClassic.classList.remove('active');
+          btnSS.style.background = 'var(--lf-card, #ffffff)';
+          btnSS.style.color = 'var(--lf-blue-primary, #0284c7)';
+          btnSS.style.boxShadow = '0 1px 3px rgba(0,0,0,0.1)';
+          btnClassic.style.background = 'transparent';
+          btnClassic.style.color = 'var(--text-secondary)';
+          btnClassic.style.boxShadow = 'none';
+        }
+      }
+      if (horizonContainer) horizonContainer.style.display = (mode === 'classic') ? 'block' : 'none';
+      if (ssSettingsContainer) ssSettingsContainer.style.display = (mode === 'steadystate') ? 'flex' : 'none';
+      if (applyClassicBtn) applyClassicBtn.style.display = (mode === 'classic') ? 'flex' : 'none';
+      if (applySSBtn) applySSBtn.style.display = (mode === 'steadystate') ? 'flex' : 'none';
+      if (heijunkaContainer) heijunkaContainer.style.display = (mode === 'steadystate') ? 'block' : 'none';
+      if (panel1Title) {
+        panel1Title.textContent = (mode === 'steadystate') ? 'Quotas & Stratégie Lot 24h' : 'Quotas par Consistance';
+      }
+      if (panel1Desc) {
+        panel1Desc.textContent = (mode === 'steadystate')
+          ? 'Définissez les quotas minimaux ou laissez le solveur maximiser la charge globale :'
+          : 'Définissez les quotas minimaux obligatoires (carnet de commandes) ou plafonds maximaux :';
+      }
+    };
+
+    if (btnClassic && !btnClassic._hasModeListener) {
+      btnClassic._hasModeListener = true;
+      btnClassic.addEventListener('click', () => {
+        updateModeUI('classic');
+        if (typeof window !== 'undefined' && window.app && typeof window.app._calculateAndDisplayIdealMix === 'function') {
+          window.app._calculateAndDisplayIdealMix();
+        }
+      });
+    }
+
+    if (btnSS && !btnSS._hasModeListener) {
+      btnSS._hasModeListener = true;
+      btnSS.addEventListener('click', () => {
+        updateModeUI('steadystate');
+        if (typeof window !== 'undefined' && window.app && typeof window.app._calculateAndDisplayIdealMix === 'function') {
+          window.app._calculateAndDisplayIdealMix();
+        }
+      });
+    }
+
+    const stratSelect = document.getElementById('ideal-mix-ss-strategy');
+    if (stratSelect && !stratSelect._hasStratListener) {
+      stratSelect._hasStratListener = true;
+      stratSelect.addEventListener('change', () => {
+        if (typeof window !== 'undefined' && window.app && typeof window.app._calculateAndDisplayIdealMix === 'function') {
+          window.app._calculateAndDisplayIdealMix();
+        }
+      });
+    }
+
+    const arrivalInput = document.getElementById('ideal-mix-ss-arrival');
+    if (arrivalInput && !arrivalInput._hasArrivalListener) {
+      arrivalInput._hasArrivalListener = true;
+      arrivalInput.addEventListener('change', () => {
+        if (typeof window !== 'undefined' && window.app && typeof window.app._calculateAndDisplayIdealMix === 'function') {
+          window.app._calculateAndDisplayIdealMix();
+        }
+      });
+    }
+
+    if (applySSBtn && !applySSBtn._hasApplyListener) {
+      applySSBtn._hasApplyListener = true;
+      applySSBtn.addEventListener('click', () => {
+        this.applySteadyStateMixToPlanner();
+      });
+    }
+
+    updateModeUI(this.mode || 'classic');
   }
 }
 
 if (typeof window !== 'undefined') {
   window.idealMixOptimizer = new IdealMixOptimizer();
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => window.idealMixOptimizer.bindUI());
+    } else {
+      window.idealMixOptimizer.bindUI();
+    }
+  }
 }
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { IdealMixOptimizer };

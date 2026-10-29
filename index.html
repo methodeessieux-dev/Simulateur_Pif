@@ -406,7 +406,12 @@
               </div>
 
               <hr style="margin: 8px 0">
-              <h4>Objectif Journalier (essieux)</h4>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <h4 style="margin:0;">Objectif Journalier (essieux)</h4>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-ss-calculate-ideal-lot" style="font-weight:700; font-size:0.8rem; display:inline-flex; align-items:center; gap:6px;">
+                  🎯 Calculer le Lot Idéal (Charge Max)
+                </button>
+              </div>
               <div id="ss-targets-inputs" style="display:flex; flex-direction:column; gap:10px">
                 <!-- Généré dynamiquement en JS -->
               </div>
@@ -524,12 +529,21 @@
          ONGLET 5 : MIX PRODUIT IDÉAL
     ═══════════════════════════════════════════════════════════════════ -->
     <div class="tab-content" id="tab-ideal-mix">
-      <div class="section-toolbar" style="margin-bottom:16px; display:flex; justify-content:space-between; align-items:center;">
+      <div class="section-toolbar" style="margin-bottom:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
         <div>
           <h2 style="font-size:1.25rem; font-weight:700; color:var(--text-primary); margin-bottom:4px;">🎯 Mix Produit Idéal selon la Configuration des Postes</h2>
           <p style="font-size:0.85rem; color:var(--text-secondary);">Détermine la combinaison d'essieux maximisant le débit journalier en fonction des horaires et machines des postes.</p>
         </div>
-        <div style="display:flex; gap:10px;">
+        <div style="display:flex; align-items:center; gap:12px;">
+          <!-- Sélecteur de Mode -->
+          <div class="mode-toggle-group" style="display:inline-flex; background:var(--lf-card-alt, #f1f5f9); border-radius:24px; padding:3px; gap:4px; border:1px solid var(--lf-border, #cbd5e1);">
+            <button type="button" class="btn btn-sm ideal-mix-mode-btn active" id="btn-mode-classic" data-mode="classic" style="border-radius:20px; font-weight:700; padding:6px 14px; font-size:0.82rem; border:none; cursor:pointer; background:var(--lf-card, #ffffff); color:var(--lf-blue-primary, #0284c7); box-shadow:0 1px 3px rgba(0,0,0,0.1); transition:all 0.2s ease;">
+              🏭 Horizon Fixé (Atelier Fermé)
+            </button>
+            <button type="button" class="btn btn-sm ideal-mix-mode-btn" id="btn-mode-steadystate" data-mode="steadystate" style="border-radius:20px; font-weight:700; padding:6px 14px; font-size:0.82rem; border:none; cursor:pointer; background:transparent; color:var(--text-secondary); transition:all 0.2s ease;">
+              🔄 Régime Stabilisé (Lot Quotidien 24h)
+            </button>
+          </div>
           <button class="btn btn-primary" id="btn-calculate-ideal-mix">⚡ Recalculer le Mix</button>
         </div>
       </div>
@@ -538,10 +552,11 @@
         <!-- Panneau 1 : Quotas et Contraintes -->
         <div class="glass-card">
           <div class="section-header">
-            <div class="section-title"><div class="section-icon">📋</div> Quotas par Consistance</div>
+            <div class="section-title"><div class="section-icon">📋</div> <span id="ideal-mix-panel1-title">Quotas par Consistance</span></div>
           </div>
           
-          <div style="margin-bottom:14px; padding:10px 12px; background:var(--lf-card-alt, rgba(0,0,0,0.02)); border:1px solid var(--lf-border, #e2e8f0); border-radius:var(--radius-sm, 6px);">
+          <!-- Contrôle Horizon (Mode Classic) -->
+          <div id="ideal-mix-horizon-container" style="margin-bottom:14px; padding:10px 12px; background:var(--lf-card-alt, rgba(0,0,0,0.02)); border:1px solid var(--lf-border, #e2e8f0); border-radius:var(--radius-sm, 6px);">
             <label for="ideal-mix-horizon" style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); display:block; margin-bottom:6px;">
               📅 Horizon Temporel :
             </label>
@@ -554,7 +569,30 @@
             </select>
           </div>
 
-          <p style="font-size:0.8rem; color:var(--text-muted); margin-bottom:12px;">Définissez les quotas minimaux obligatoires (carnet de commandes) ou plafonds maximaux :</p>
+          <!-- Contrôles Régime Stabilisé (Mode Steadystate) -->
+          <div id="ideal-mix-ss-settings-container" style="display:none; margin-bottom:14px; flex-direction:column; gap:10px;">
+            <div style="padding:10px 12px; background:var(--lf-card-alt, rgba(0,0,0,0.02)); border:1px solid var(--lf-border, #e2e8f0); border-radius:var(--radius-sm, 6px);">
+              <label for="ideal-mix-ss-arrival" style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); display:block; margin-bottom:6px;">
+                ⏰ Heure d'arrivée du lot quotidien :
+              </label>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <input type="time" id="ideal-mix-ss-arrival" value="06:00" style="padding:6px 10px; font-size:0.85rem; font-weight:600; border:1px solid var(--lf-border-input, #cbd5e1); border-radius:var(--radius-sm, 6px); background:var(--lf-card, #ffffff); color:var(--text-primary);">
+                <span style="font-size:0.75rem; color:var(--text-muted);">(Synchronisée Démontage)</span>
+              </div>
+            </div>
+
+            <div style="padding:10px 12px; background:var(--lf-card-alt, rgba(0,0,0,0.02)); border:1px solid var(--lf-border, #e2e8f0); border-radius:var(--radius-sm, 6px);">
+              <label for="ideal-mix-ss-strategy" style="font-size:0.8rem; font-weight:700; color:var(--text-secondary); display:block; margin-bottom:6px;">
+                ⚙️ Stratégie d'Optimisation :
+              </label>
+              <select id="ideal-mix-ss-strategy" class="form-select" style="width:100%; padding:7px 10px; font-size:0.85rem; font-weight:600; border:1px solid var(--lf-border-input, #cbd5e1); border-radius:var(--radius-sm, 6px); background:var(--lf-card, #ffffff); color:var(--text-primary); cursor:pointer;">
+                <option value="max_load" selected>🎯 Maximisation auto de la charge de chaque opération</option>
+                <option value="target_ratios">⚖️ Respect des proportions cibles / quotas</option>
+              </select>
+            </div>
+          </div>
+
+          <p id="ideal-mix-constraints-desc" style="font-size:0.8rem; color:var(--text-muted); margin-bottom:12px;">Définissez les quotas minimaux obligatoires (carnet de commandes) ou plafonds maximaux :</p>
           <div id="ideal-mix-constraints-list" class="config-list"></div>
         </div>
 
@@ -573,10 +611,24 @@
             </div>
           </div>
 
-          <div id="ideal-mix-breakdown-list" style="flex:1; display:flex; flex-direction:column; gap:8px; margin-bottom:16px;"></div>
+          <div id="ideal-mix-breakdown-list" style="flex:1; display:flex; flex-direction:column; gap:8px; margin-bottom:12px;"></div>
 
+          <!-- Ruban Heijunka (Mode Régime Stabilisé) -->
+          <div id="ideal-mix-heijunka-container" style="display:none; margin-bottom:14px; padding:12px; background:var(--lf-card-alt, #f8fafc); border:1px solid var(--lf-border, #e2e8f0); border-radius:var(--radius-sm, 6px);">
+            <div style="font-size:0.82rem; font-weight:700; color:var(--text-primary); margin-bottom:6px; display:flex; align-items:center; gap:6px;">
+              <span>🔄 Séquence Heijunka (Ordre d'injection matinale) :</span>
+            </div>
+            <div id="ideal-mix-heijunka-ribbon" class="sequence-display" style="padding:4px 0; max-height:120px; overflow-y:auto;"></div>
+          </div>
+
+          <!-- Bouton Mode Classic -->
           <button class="btn btn-success" id="btn-apply-and-simulate-mix" style="width:100%; justify-content:center; padding:10px 16px; font-weight:700;">
             ▶️ Appliquer & Simuler dans le Gantt
+          </button>
+
+          <!-- Bouton Mode Régime Stabilisé -->
+          <button class="btn btn-primary" id="btn-apply-steadystate-mix" style="width:100%; justify-content:center; padding:10px 16px; font-weight:700; display:none;">
+            ▶️ Simuler en Régime Stabilisé (5 Jours)
           </button>
         </div>
 

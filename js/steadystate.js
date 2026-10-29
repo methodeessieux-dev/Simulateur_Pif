@@ -435,10 +435,115 @@ class SteadyStatePlanner {
     const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
     return dayOffset > 0 ? `J${dayOffset + 1} ${timeStr}` : timeStr;
   }
+
+  /**
+   * Déclenche la planification en régime stabilisé avec ou sans objectifs injectés.
+   */
+  planify(targets = null) {
+    if (targets && typeof document !== 'undefined') {
+      const container = document.getElementById('ss-targets-inputs');
+      if (container) {
+        for (const [cid, qty] of Object.entries(targets)) {
+          const inp = container.querySelector(`.ss-target-row-input[data-cons-id="${cid}"]`);
+          if (inp) inp.value = qty;
+        }
+      }
+    }
+    if (typeof window !== 'undefined' && window.app && typeof window.app._runSteadyStateAnalysis === 'function') {
+      return window.app._runSteadyStateAnalysis();
+    }
+    return null;
+  }
+
+  /**
+   * Câble les écouteurs IHM pour l'onglet Régime Stabilisé (notamment le bouton Calculer le Lot Idéal)
+   */
+  bindUI() {
+    if (typeof document === 'undefined') return;
+    const btn = document.getElementById('btn-ss-calculate-ideal-lot');
+    if (btn && !btn._hasCalculateListener) {
+      btn._hasCalculateListener = true;
+      btn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        btn.disabled = true;
+        const origText = btn.innerHTML;
+        btn.innerHTML = '⏳ Calcul du lot…';
+        try {
+          const consistances = (typeof window !== 'undefined' && window.app?.cfg)
+            ? window.app.cfg.getConsistances()
+            : (typeof window !== 'undefined' && window.configManager ? window.configManager.getConsistances() : []);
+          const postes = (typeof window !== 'undefined' && window.app?.cfg)
+            ? window.app.cfg.getPostes()
+            : (typeof window !== 'undefined' && window.configManager ? window.configManager.getPostes() : []);
+
+          let optResult = null;
+          // Essai API en Mode B
+          try {
+            const resp = await fetch('/api/idealmix/steadystate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ consistances, postes, batchArrivalTime: '06:00' })
+            });
+            if (resp.ok) {
+              optResult = await resp.json();
+            }
+          } catch (_) {}
+
+          // Fallback autonome Mode A
+          if (!optResult || !optResult.success) {
+            const imo = this._getIdealMixOptimizer();
+            if (imo) {
+              optResult = imo.computeSteadyStateMix(consistances, postes, {}, null, '06:00');
+            }
+          }
+
+          if (optResult && optResult.success && optResult.mix) {
+            // Fréquence quotidienne 24h & heure 06:00
+            const freqEl = document.getElementById('ss-frequency');
+            if (freqEl) freqEl.value = '24';
+            const startHourEl = document.getElementById('ss-start-hour');
+            if (startHourEl) startHourEl.value = '06:00';
+
+            // Remplir les inputs cibles
+            const container = document.getElementById('ss-targets-inputs');
+            if (container) {
+              for (const [cid, qty] of Object.entries(optResult.mix)) {
+                const inp = container.querySelector(`.ss-target-row-input[data-cons-id="${cid}"]`);
+                if (inp) inp.value = qty;
+              }
+            }
+
+            if (typeof window !== 'undefined' && window.app && typeof window.app._toast === 'function') {
+              window.app._toast(`Lot idéal calculé : ${optResult.total} essieux/jour (Charge max atelier) !`, 'success');
+            }
+
+            // Lancer la planification
+            this.planify(optResult.mix);
+          } else {
+            if (typeof window !== 'undefined' && window.app && typeof window.app._toast === 'function') {
+              window.app._toast('Impossible de calculer le lot idéal : ' + (optResult?.error || 'erreur inconnue'), 'error');
+            }
+          }
+        } catch (err) {
+          console.error('Erreur calcul lot idéal:', err);
+        } finally {
+          btn.disabled = false;
+          btn.innerHTML = origText;
+        }
+      });
+    }
+  }
 }
 
 if (typeof window !== 'undefined') {
   window.steadyStatePlanner = new SteadyStatePlanner();
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => window.steadyStatePlanner.bindUI());
+    } else {
+      window.steadyStatePlanner.bindUI();
+    }
+  }
 }
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { SteadyStatePlanner };

@@ -151,4 +151,45 @@ for (let k = 0; k < is2OptIdx.length - 1; k++) {
 }
 console.log('SteadyStatePlanner._optimizeBatchSequenceLocal Heijunka PASSED !');
 
+// 8. Test IdealMixOptimizer mode branching & SteadyStatePlanner.planify
+console.log('--- TEST 8: IdealMixOptimizer mode branching & SteadyStatePlanner.planify ---');
+const modeOpt = new IdealMixOptimizer();
+assert.strictEqual(modeOpt.mode, 'classic', 'Default mode must be classic');
+modeOpt.setMode('steadystate');
+assert.strictEqual(modeOpt.mode, 'steadystate', 'Mode must be updated to steadystate');
+
+// Branching via calculate()
+const branchedRes = modeOpt.calculate(consistances, postes);
+assert(branchedRes.success, 'Branched calculate must succeed');
+assert(branchedRes.averageLoad > 0, 'Branched calculate must return steadystate metrics');
+assert(modeOpt.lastSteadyStateResult !== null, 'lastSteadyStateResult must be set');
+
+// Branching via computeIdealMix()
+const computeRes = modeOpt.computeIdealMix(consistances, postes, {}, 'auto', { mode: 'steadystate' });
+assert(computeRes.success, 'computeIdealMix with mode steadystate must succeed');
+assert(computeRes.mix[is2Id] > 0, 'Should incorporate IS2 in steadystate');
+
+// SteadyStatePlanner planify method
+assert.strictEqual(typeof ssp.planify, 'function', 'planify method must exist on SteadyStatePlanner');
+assert.strictEqual(typeof ssp.bindUI, 'function', 'bindUI method must exist on SteadyStatePlanner');
+console.log('IdealMixOptimizer mode branching & SteadyStatePlanner.planify PASSED !');
+
+// 9. Test HTML UI Elements presence in index.html
+console.log('--- TEST 9: HTML UI Elements in index.html ---');
+const htmlContent = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const requiredIds = [
+  'btn-mode-classic',
+  'btn-mode-steadystate',
+  'ideal-mix-ss-arrival',
+  'ideal-mix-ss-strategy',
+  'ideal-mix-heijunka-container',
+  'ideal-mix-heijunka-ribbon',
+  'btn-apply-steadystate-mix',
+  'btn-ss-calculate-ideal-lot'
+];
+requiredIds.forEach(id => {
+  assert(htmlContent.includes(`id="${id}"`), `index.html must contain element with id="${id}"`);
+});
+console.log('HTML UI Elements in index.html PASSED !');
+
 console.log('ALL JS TESTS PASSED SUCCESSFULLY !!!');

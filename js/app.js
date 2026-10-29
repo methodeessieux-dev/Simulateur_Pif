@@ -1064,20 +1064,33 @@ class App {
     this._validateState();
     const consistances = this.cfg.getConsistances();
 
-    // Remplir dynamiquement les champs d'objectifs journaliers
+    // Remplir dynamiquement les champs d'objectifs journaliers (en préservant les saisies existantes)
     const container = document.getElementById('ss-targets-inputs');
     if (container) {
       if (consistances.length === 0) {
         container.innerHTML = '<div class="empty-state">Configurez des consistances d\'abord</div>';
       } else {
-        container.innerHTML = consistances.map(c => `
-          <div class="ss-target-row">
-            <span class="ss-target-row-dot" style="color:${c.couleur}; background:${c.couleur}"></span>
-            <span class="ss-target-row-label">${c.nom}</span>
-            <input type="number" class="ss-target-row-input" data-cons-id="${c.id}" value="0" min="0" max="100">
-          </div>
-        `).join('');
+        const existingValues = {};
+        container.querySelectorAll('.ss-target-row-input').forEach(inp => {
+          existingValues[inp.dataset.consId] = inp.value;
+        });
+
+        container.innerHTML = consistances.map(c => {
+          const val = existingValues[c.id] !== undefined ? existingValues[c.id] : 0;
+          return `
+            <div class="ss-target-row">
+              <span class="ss-target-row-dot" style="color:${c.couleur}; background:${c.couleur}"></span>
+              <span class="ss-target-row-label">${c.nom}</span>
+              <input type="number" class="ss-target-row-input" data-cons-id="${c.id}" value="${val}" min="0" max="100">
+            </div>
+          `;
+        }).join('');
       }
+    }
+
+    // Câbler le bouton de calcul du lot idéal en régime stabilisé
+    if (window.steadyStatePlanner && typeof window.steadyStatePlanner.bindUI === 'function') {
+      window.steadyStatePlanner.bindUI();
     }
 
     // Bind du submit du formulaire
@@ -1407,6 +1420,11 @@ class App {
       applyBtn.addEventListener('click', () => this._applyMixAndSimulate());
     }
 
+    // Câbler les contrôles du sélecteur de mode et de régime stabilisé
+    if (window.idealMixOptimizer && typeof window.idealMixOptimizer.bindUI === 'function') {
+      window.idealMixOptimizer.bindUI();
+    }
+
     // Premier calcul automatique à l'ouverture de l'onglet
     this._calculateAndDisplayIdealMix();
   }
@@ -1439,21 +1457,65 @@ class App {
     });
     this.idealMixConstraints = constraints;
 
-    const horizonEl = document.getElementById('ideal-mix-horizon');
-    const horizonDays = horizonEl ? horizonEl.value : (this.idealMixHorizon || 'auto');
-    this.idealMixHorizon = horizonDays;
+    const isSteadyState = window.idealMixOptimizer && window.idealMixOptimizer.mode === 'steadystate';
 
     let mixResult;
-    try {
-      const resp = await fetch('/api/idealmix', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ consistances, postes, constraints, horizonDays })
-      });
-      const data = await resp.json();
-      mixResult = data;
-    } catch (_) {
-      mixResult = window.idealMixOptimizer.calculate(consistances, postes, constraints, horizonDays);
+    if (isSteadyState) {
+      const arrivalEl = document.getElementById('ideal-mix-ss-arrival');
+      const batchArrivalTime = arrivalEl ? arrivalEl.value : '06:00';
+      const stratEl = document.getElementById('ideal-mix-ss-strategy');
+      const strat = stratEl ? stratEl.value : 'max_load';
+
+      let targetRatios = null;
+      if (strat === 'target_ratios') {
+        targetRatios = {};
+        for (const [cid, b] of Object.entries(constraints)) {
+          if (b.min > 0) targetRatios[cid] = b.min;
+        }
+        if (Object.keys(targetRatios).length === 0) targetRatios = null;
+      }
+
+      try {
+        const resp = await fetch('/api/idealmix/steadystate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            consistances,
+            postes,
+            constraints,
+            targetRatios,
+            batchArrivalTime
+          })
+        });
+        if (!resp.ok) throw new Error('API steady-state error');
+        mixResult = await resp.json();
+      } catch (_) {
+        mixResult = window.idealMixOptimizer.computeSteadyStateMix(
+          consistances,
+          postes,
+          constraints,
+          targetRatios,
+          batchArrivalTime
+        );
+      }
+      if (window.appState) {
+        window.appState.steadyStateIdealMix = mixResult;
+      }
+    } else {
+      const horizonEl = document.getElementById('ideal-mix-horizon');
+      const horizonDays = horizonEl ? horizonEl.value : (this.idealMixHorizon || 'auto');
+      this.idealMixHorizon = horizonDays;
+
+      try {
+        const resp = await fetch('/api/idealmix', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ consistances, postes, constraints, horizonDays })
+        });
+        mixResult = await resp.json();
+      } catch (_) {
+        mixResult = window.idealMixOptimizer.calculate(consistances, postes, constraints, horizonDays);
+      }
     }
 
     this._lastMixResult = mixResult;
@@ -1461,6 +1523,7 @@ class App {
   }
 
   _renderIdealMixResults(mixResult, consistances, postes) {
+    const isSteadyState = window.idealMixOptimizer && window.idealMixOptimizer.mode === 'steadystate';
     const totalEl = document.getElementById('ideal-mix-total-qty');
     const subtitleEl = document.getElementById('ideal-mix-total-sub');
     const periodBadgeEl = document.getElementById('ideal-mix-period-badge');
@@ -1470,55 +1533,99 @@ class App {
     const alertEl = document.getElementById('ideal-mix-bottleneck-alert');
     const loadListEl = document.getElementById('ideal-mix-postes-load-list');
     const applyBtn = document.getElementById('btn-apply-and-simulate-mix');
+    const applySSBtn = document.getElementById('btn-apply-steadystate-mix');
+    const heijunkaContainer = document.getElementById('ideal-mix-heijunka-container');
 
     if (!mixResult || !mixResult.success) {
       if (totalEl) totalEl.textContent = '0';
-      if (subtitleEl) subtitleEl.textContent = 'essieux terminés dans la journée';
+      if (subtitleEl) subtitleEl.textContent = isSteadyState ? '0 essieu / lot quotidien' : 'essieux terminés dans la journée';
       if (periodBadgeEl) periodBadgeEl.style.display = 'none';
       if (endtimeBadgeEl) endtimeBadgeEl.style.display = 'none';
       if (applyBtn) applyBtn.disabled = true;
+      if (applySSBtn) applySSBtn.disabled = true;
 
       if (breakdownEl) {
         breakdownEl.innerHTML = `
           <div style="padding:14px; background:var(--lf-danger-bg, #fee2e2); border:1px solid rgba(220,38,38,0.25); border-radius:var(--radius-sm, 6px); color:var(--lf-danger, #dc2626); font-size:0.85rem; line-height:1.4;">
-            ⚠️ <b>Contraintes irréalisables :</b><br>${mixResult?.error || 'Les capacités des postes sont dépassées.'}
+            ⚠️ <b>Contraintes irréalisables :</b><br>${mixResult?.error || 'Les capacités des postes ou des stocks tampons sont dépassées.'}
           </div>
         `;
       }
       if (alertEl) {
         alertEl.innerHTML = `
           <div style="padding:10px 14px; background:var(--lf-danger-bg, #fee2e2); border:1px solid rgba(220,38,38,0.25); border-radius:var(--radius-sm, 6px); font-size:0.85rem; color:var(--lf-danger, #dc2626);">
-            Capacité insuffisante sur le poste goulot pour honorer les quotas demandés.
+            Capacité insuffisante sur le poste goulot pour honorer les contraintes en flux continu.
           </div>
         `;
       }
       if (loadListEl) loadListEl.innerHTML = '';
+      if (heijunkaContainer) heijunkaContainer.style.display = 'none';
       return;
     }
 
     if (totalEl) totalEl.textContent = mixResult.total;
 
-    // Affichage cadence journalière moyenne ET total sur la période
-    if (subtitleEl) {
-      if (mixResult.horizonDays && mixResult.horizonDays > 1) {
+    if (isSteadyState) {
+      if (applyBtn) applyBtn.style.display = 'none';
+      if (applySSBtn) {
+        applySSBtn.style.display = 'flex';
+        applySSBtn.disabled = (mixResult.total === 0);
+      }
+
+      if (subtitleEl) {
         subtitleEl.innerHTML = `
           <div style="font-size:1.05rem; font-weight:700; color:var(--text-primary); margin-bottom:2px;">
-            ⚡ ${mixResult.dailyRateStr || (mixResult.total + ' essieux / jour')}
+            🔄 ${mixResult.total} essieux / lot quotidien (24h)
           </div>
-          <div style="font-size:0.82rem; color:var(--text-secondary); font-weight:600;">
-            ${mixResult.totalPeriodStr || (mixResult.total + ' essieux au total')}
+          <div style="font-size:0.85rem; color:var(--lf-blue-primary, #0284c7); font-weight:700;">
+            ⚡ Charge moyenne atelier : ${mixResult.averageLoad || 0}%
           </div>
         `;
-      } else {
-        subtitleEl.textContent = `${mixResult.total} essieux terminés dans la journée`;
+      }
+
+      const arrivalEl = document.getElementById('ideal-mix-ss-arrival');
+      const arrStr = arrivalEl ? arrivalEl.value : '06:00';
+      if (endtimeBadgeEl && endtimeTextEl) {
+        endtimeBadgeEl.style.display = 'inline-flex';
+        endtimeTextEl.textContent = `Injection quotidienne à ${arrStr} • Makespan : ${Math.round(mixResult.makespan || 0)} min`;
+      }
+
+      // Rendu du ruban Heijunka
+      if (heijunkaContainer) {
+        heijunkaContainer.style.display = 'block';
+        if (window.idealMixOptimizer && typeof window.idealMixOptimizer.renderHeijunkaRibbon === 'function') {
+          window.idealMixOptimizer.renderHeijunkaRibbon(mixResult.sequence, consistances);
+        }
+      }
+    } else {
+      if (applySSBtn) applySSBtn.style.display = 'none';
+      if (applyBtn) {
+        applyBtn.style.display = 'flex';
+        applyBtn.disabled = (mixResult.total === 0);
+      }
+      if (heijunkaContainer) heijunkaContainer.style.display = 'none';
+
+      // Affichage cadence journalière moyenne ET total sur la période
+      if (subtitleEl) {
+        if (mixResult.horizonDays && mixResult.horizonDays > 1) {
+          subtitleEl.innerHTML = `
+            <div style="font-size:1.05rem; font-weight:700; color:var(--text-primary); margin-bottom:2px;">
+              ⚡ ${mixResult.dailyRateStr || (mixResult.total + ' essieux / jour')}
+            </div>
+            <div style="font-size:0.82rem; color:var(--text-secondary); font-weight:600;">
+              ${mixResult.totalPeriodStr || (mixResult.total + ' essieux au total')}
+            </div>
+          `;
+        } else {
+          subtitleEl.textContent = `${mixResult.total} essieux terminés dans la journée`;
+        }
+      }
+
+      if (endtimeBadgeEl && endtimeTextEl) {
+        endtimeBadgeEl.style.display = 'inline-flex';
+        endtimeTextEl.textContent = mixResult.executionDurationStr || `Tous les essieux terminés à ${mixResult.endTimeStr}`;
       }
     }
-
-    if (endtimeBadgeEl && endtimeTextEl) {
-      endtimeBadgeEl.style.display = 'inline-flex';
-      endtimeTextEl.textContent = mixResult.executionDurationStr || `Tous les essieux terminés à ${mixResult.endTimeStr}`;
-    }
-    if (applyBtn) applyBtn.disabled = (mixResult.total === 0);
 
     // Liste détaillée des essieux par consistance
     if (breakdownEl) {
@@ -1542,7 +1649,38 @@ class App {
 
     // Diagnostic goulot d'étranglement temporel et matériel
     if (alertEl) {
-      if (mixResult.temporalBottleneck) {
+      if (isSteadyState) {
+        const bnPoste = postes.find(p => p.id === mixResult.bottleneckPosteId);
+        const bnNom = bnPoste ? bnPoste.nom : (mixResult.bottleneckPosteId || 'Inconnu');
+        const bnPct = (mixResult.rates && mixResult.bottleneckPosteId) ? mixResult.rates[mixResult.bottleneckPosteId] : 0;
+
+        let warningUnderload = '';
+        const underloadedPostes = postes.filter(p => {
+          const loadInfo = mixResult.postesLoad?.[p.id];
+          return loadInfo && loadInfo.percent > 0 && loadInfo.percent < 30;
+        });
+
+        if (underloadedPostes.length > 0) {
+          const names = underloadedPostes.map(p => p.nom).join(', ');
+          warningUnderload = `
+            <div style="margin-top:6px; font-size:0.78rem; color:var(--text-muted); border-top:1px dashed rgba(2,132,199,0.25); padding-top:4px;">
+              💡 <i>Poste(s) à charge modérée (&lt;30%) : ${names}</i>
+            </div>
+          `;
+        }
+
+        alertEl.innerHTML = `
+          <div style="padding:10px 14px; background:rgba(2,132,199,0.08); border:1px solid rgba(2,132,199,0.25); border-radius:var(--radius-sm, 6px); font-size:0.85rem; color:var(--lf-text, #1e293b);">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:1.15rem;">🎯</span>
+              <div>
+                <b>Poste Goulot d'Étranglement :</b> <span style="font-weight:700; color:var(--lf-blue-primary, #0284c7);">${bnNom}</span> (charge maximale à <b>${bnPct}%</b>)
+              </div>
+            </div>
+            ${warningUnderload}
+          </div>
+        `;
+      } else if (mixResult.temporalBottleneck) {
         alertEl.innerHTML = `
           <div style="padding:12px 14px; background:var(--lf-warning-bg, #fef3c7); border:1px solid rgba(217,119,6,0.35); border-radius:var(--radius-sm, 6px); font-size:0.85rem; color:var(--lf-text, #1e293b); display:flex; flex-direction:column; gap:6px;">
             <div style="display:flex; align-items:center; gap:8px;">
@@ -1594,6 +1732,7 @@ class App {
       }).join('');
     }
   }
+  }
 
   _applyMixAndSimulate() {
     if (!this._lastMixResult || !this._lastMixResult.success || this._lastMixResult.total === 0) {
@@ -1635,6 +1774,15 @@ window.addEventListener('DOMContentLoaded', () => {
     get consistances() { return window.app?.cfg?.getConsistances() || []; },
     get postes() { return window.app?.cfg?.getPostes() || []; },
     get essieux() { return window.app?.essieux || []; },
-    set essieux(val) { if (window.app) window.app.essieux = val; }
+    set essieux(val) { if (window.app) window.app.essieux = val; },
+    steadyStateIdealMix: null
   };
 });
+
+if (typeof window !== 'undefined') {
+  window.switchTab = function(tab) {
+    if (window.app && typeof window.app.switchTab === 'function') {
+      window.app.switchTab(tab);
+    }
+  };
+}
