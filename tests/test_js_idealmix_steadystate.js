@@ -214,23 +214,29 @@ const targetObjDay3 = { [is1Id]: 15, [is2Id]: 14 };
 const hoursDay3 = ssp.calculateIdealHours([], postes, consistances, '06:00', true, false, targetObjDay3, 3);
 assert(hoursDay3.tasks.length > 0, 'Must have Day 3 tasks');
 assert.strictEqual(hoursDay3.day, 3, 'Must report day 3');
-assert.strictEqual(hoursDay3.makespan, 1440, 'Makespan for Day 3 must be 1440');
+assert.strictEqual(hoursDay3.makespan, 1800, 'Makespan for Day 3 must be 1800 (06:00 -> 06:00 clock window)');
 
-// All normalized tasks must have openStart=0, openEnd=1440, and valid times in [0, 1440]
+// Tasks in clock window [360, 1800], real poste openStart/openEnd kept, no task starting after poste closing
+const pById = Object.fromEntries(postes.map(p => [p.id, p]));
+const toMin = s => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
 for (const t of hoursDay3.tasks) {
-  assert(t.start >= 0 && t.start <= 1440, `Task start out of bounds: ${t.start}`);
-  assert(t.end >= 0 && t.end <= 1440, `Task end out of bounds: ${t.end}`);
-  assert.strictEqual(t.openStart, 0, 'openStart must be 0 for normalized task');
-  assert.strictEqual(t.openEnd, 1440, 'openEnd must be 1440 for normalized task');
+  assert(t.start >= 360 && t.start <= 1800, `Task start out of bounds: ${t.start}`);
+  assert(t.end >= 360 && t.end <= 1800, `Task end out of bounds: ${t.end}`);
+  const p = pById[t.posteId];
+  assert.strictEqual(t.openStart, toMin(p.openStart), 'openStart must be real poste opening');
+  assert.strictEqual(t.openEnd, toMin(p.openEnd), 'openEnd must be real poste closing');
+  if (t.openEnd < 1440) {
+    assert(!(t.start >= t.openEnd && t.start < 1440), `Task started after poste closing: ${p.nom} ${t.start}`);
+  }
   for (const [bs, be] of (t.blocageSegments || [])) {
-    assert(bs >= 0 && bs <= 1440, `Blocage start out of bounds: ${bs}`);
-    assert(be >= 0 && be <= 1440, `Blocage end out of bounds: ${be}`);
+    assert(bs >= 360 && bs <= 1800, `Blocage start out of bounds: ${bs}`);
+    assert(be >= 360 && be <= 1800, `Blocage end out of bounds: ${be}`);
     assert(be >= bs, `Blocage interval inverted: ${bs} -> ${be}`);
   }
 }
 
-// Immediate downstream activity at t=0 (06:00) on Day 3
-const downstreamAtT0 = hoursDay3.tasks.filter(t => t.start === 0 && t.posteId !== 'p1');
+// Immediate downstream activity at 06:00 (t=360) on Day 3
+const downstreamAtT0 = hoursDay3.tasks.filter(t => t.start === 360 && t.posteId !== 'p1');
 assert(downstreamAtT0.length > 0, 'Downstream stations must have immediate active tasks at t=0 (06:00) on Day 3');
 console.log(`Day 3 downstream tasks active at t=0: ${downstreamAtT0.length}`);
 console.log('SteadyStatePlanner.calculateIdealHours Day 3 extraction PASSED !');

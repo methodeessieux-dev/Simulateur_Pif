@@ -166,22 +166,22 @@ class SteadyStatePlanner {
 
       for (const t of dayTasks) {
         const normT = { ...t };
-        const normStart = Math.max(0, t.start - dayStart);
-        const normEnd = Math.min(1440, t.end - dayStart);
+        const normStart = Math.max(baseMinutes, t.start - dayStart + baseMinutes);
+        const normEnd = Math.min(baseMinutes + 1440, t.end - dayStart + baseMinutes);
         normT.start = normStart;
         normT.end = normEnd;
         normT.duree = t.duree !== undefined ? t.duree : Math.max(1, normEnd - normStart);
         if (normT.departure !== undefined) {
-          normT.departure = Math.min(1440, Math.max(normStart, t.departure - dayStart));
+          normT.departure = Math.min(baseMinutes + 1440, Math.max(normStart, t.departure - dayStart + baseMinutes));
         }
 
-        // Normalisation des segments de blocage dans la fenêtre [0, 1440[
+        // Normalisation des segments de blocage dans la fenêtre horloge [base, base+1440[
         const normalizedBlocageSegments = [];
         for (const seg of (t.blocageSegments || [])) {
           const bs = seg[0];
           const be = seg[1];
-          const nbs = Math.max(0, bs - dayStart);
-          const nbe = Math.min(1440, be - dayStart);
+          const nbs = Math.max(baseMinutes, bs - dayStart + baseMinutes);
+          const nbe = Math.min(baseMinutes + 1440, be - dayStart + baseMinutes);
           if (nbe > nbs) {
             normalizedBlocageSegments.push([nbs, nbe]);
           }
@@ -189,9 +189,7 @@ class SteadyStatePlanner {
         normT.blocageSegments = normalizedBlocageSegments;
         normT.blocage = normalizedBlocageSegments.reduce((sum, s) => sum + (s[1] - s[0]), 0);
 
-        // Sur le cycle quotidien 24h en régime établi, la plage de référence active couvre [0, 1440[
-        normT.openStart = 0;
-        normT.openEnd = 1440;
+        // openStart/openEnd réels du poste conservés : fins de poste respectées + hachures de fermeture
 
         normalizedTasks.push(normT);
       }
@@ -213,8 +211,9 @@ class SteadyStatePlanner {
           continue;
         }
 
-        const startMinRel = freezeStartHour ? 0 : Math.min(...pTasks.map(t => t.start));
-        const endMinRel = Math.max(...pTasks.map(t => t.end));
+        const effEnd = t => (typeof t.openEnd === 'number' && t.openEnd < 1440 && t.start < t.openEnd) ? Math.min(t.end, t.openEnd) : t.end;
+        const startMinRel = freezeStartHour ? 0 : Math.min(...pTasks.map(t => t.start)) - baseMinutes;
+        const endMinRel = Math.max(...pTasks.map(effEnd)) - baseMinutes;
         const duration = Math.max(0, endMinRel - startMinRel);
 
         const absStart = baseMinutes + startMinRel;

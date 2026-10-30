@@ -111,27 +111,26 @@ class SteadyStatePlanner:
             normalized_tasks = []
             for t in day_tasks:
                 norm_t = dict(t)
-                norm_start = max(0, t["start"] - day_start)
-                norm_end = min(1440, t["end"] - day_start)
+                # Repère horloge réelle : 06:00 = base_minutes, fin de fenêtre = base + 1440
+                norm_start = max(base_minutes, t["start"] - day_start + base_minutes)
+                norm_end = min(base_minutes + 1440, t["end"] - day_start + base_minutes)
                 norm_t["start"] = norm_start
                 norm_t["end"] = norm_end
                 norm_t["duree"] = t.get("duree", max(1, norm_end - norm_start))
                 if "departure" in norm_t:
-                    norm_t["departure"] = min(1440, max(norm_start, t["departure"] - day_start))
+                    norm_t["departure"] = min(base_minutes + 1440, max(norm_start, t["departure"] - day_start + base_minutes))
 
                 # Normalisation des segments de blocage dans la fenêtre [0, 1440[
                 normalized_blocage_segments = []
                 for bs, be in t.get("blocageSegments", []):
-                    nbs = max(0, bs - day_start)
-                    nbe = min(1440, be - day_start)
+                    nbs = max(base_minutes, bs - day_start + base_minutes)
+                    nbe = min(base_minutes + 1440, be - day_start + base_minutes)
                     if nbe > nbs:
                         normalized_blocage_segments.append([nbs, nbe])
                 norm_t["blocageSegments"] = normalized_blocage_segments
                 norm_t["blocage"] = sum(be - bs for bs, be in normalized_blocage_segments)
 
-                # Sur le cycle quotidien 24h en régime établi, la plage de référence active couvre [0, 1440[
-                norm_t["openStart"] = 0
-                norm_t["openEnd"] = 1440
+                # openStart/openEnd réels du poste conservés : fins de poste respectées + hachures de fermeture
 
                 normalized_tasks.append(norm_t)
 
@@ -151,8 +150,14 @@ class SteadyStatePlanner:
                     }
                     continue
 
-                start_min_rel = 0 if freeze_start_hour else min(t["start"] for t in p_tasks)
-                end_min_rel = max(t["end"] for t in p_tasks)
+                def _eff_end(t):
+                    oe = t.get("openEnd")
+                    if isinstance(oe, (int, float)) and oe < 1440 and t["start"] < oe:
+                        return min(t["end"], oe)
+                    return t["end"]
+
+                start_min_rel = 0 if freeze_start_hour else min(t["start"] for t in p_tasks) - base_minutes
+                end_min_rel = max(_eff_end(t) for t in p_tasks) - base_minutes
                 duration = max(0, end_min_rel - start_min_rel)
 
                 abs_start = base_minutes + start_min_rel

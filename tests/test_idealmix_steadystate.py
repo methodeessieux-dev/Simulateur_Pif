@@ -340,22 +340,31 @@ def test_steady_state_cycle_gantt_has_immediate_downstream_activity(workshop_con
     tasks = hours_res.get("tasks", [])
     assert len(tasks) > 0, "Le cycle du Jour 3 doit comporter des tâches"
 
-    # Toutes les tâches normalisées doivent se situer dans la fenêtre [0, 1440[
+    # Toutes les tâches doivent se situer dans la fenêtre horloge [360, 1800[ (06:00 -> 06:00)
+    pmap = {p["id"]: p for p in postes}
     for t in tasks:
-        assert 0 <= t["start"] < 1440, f"Task start hors fenêtre journalière: {t['start']}"
-        assert 0 < t["end"] <= 1440, f"Task end hors fenêtre journalière: {t['end']}"
+        assert 360 <= t["start"] < 1800, f"Task start hors fenêtre journalière: {t['start']}"
+        assert 360 < t["end"] <= 1800, f"Task end hors fenêtre journalière: {t['end']}"
         assert t["start"] <= t["end"]
-        assert t.get("openStart") == 0, f"Task openStart doit valoir 0: {t.get('openStart')}"
-        assert t.get("openEnd") == 1440, f"Task openEnd doit valoir 1440: {t.get('openEnd')}"
+        p = pmap[t["posteId"]]
+        oh, om = map(int, p["openStart"].split(":"))
+        eh, em = map(int, p["openEnd"].split(":"))
+        assert t.get("openStart") == oh * 60 + om, f"openStart réel du poste attendu: {t.get('openStart')}"
+        assert t.get("openEnd") == eh * 60 + em, f"openEnd réel du poste attendu: {t.get('openEnd')}"
+        # Fins de poste respectées : aucune tâche ne démarre après la fermeture du poste
+        if t["openEnd"] < 1440:
+            assert not (t["openEnd"] <= t["start"] < 1440), (
+                f"Tâche démarrée après fin de poste {p['nom']}: {t['start']} >= {t['openEnd']}"
+            )
         for bs, be in t.get("blocageSegments", []):
-            assert 0 <= bs < be <= 1440, f"Segment de blocage hors limites [0, 1440]: [{bs}, {be}]"
+            assert 360 <= bs < be <= 1800, f"Segment de blocage hors limites: [{bs}, {be}]"
 
-    # Postes aval clés qui doivent être immédiatement actifs dès l'ouverture à 06:00 (t=0)
+    # Postes aval clés qui doivent être immédiatement actifs dès l'ouverture à 06:00 (t=360)
     # grâce aux encours laissés dans les tampons à la fermeture du Jour 2
     downstream_keywords = ["Remontage", "Reprofilage", "Contrôle final"]
     immediate_tasks = [
         t for t in tasks
-        if t["start"] == 0 and any(kw in t["posteNom"] for kw in downstream_keywords)
+        if t["start"] == 360 and any(kw in t["posteNom"] for kw in downstream_keywords)
     ]
 
     assert len(immediate_tasks) > 0, (
