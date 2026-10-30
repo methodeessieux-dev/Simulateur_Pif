@@ -521,28 +521,13 @@ class IdealMixOptimizer {
       maxRawRatio = rawRatios['p3'];
     }
 
-    let flowEfficiency = 1.0;
-    let effCapBn = bottleneckId ? rawCapacities[bottleneckId].totalMinutes : 0;
-    if (!isMultiDayQuota && bottleneckId) {
-      const targetEndPeriod = (dPeriod - 1) * 1440 + minOpenEnd;
-      const slackMin = Math.max(0, targetEndPeriod - realMs);
-      const bnInfo = rawCapacities[bottleneckId];
-      const totWin = dPeriod * bnInfo.duration;
-      const winUtil = (totWin > 0 && slackMin < totWin) ? ((totWin - slackMin) / totWin) : 1.0;
-      const bnUtil = Math.min(1.0, Math.max(rawRatios[bottleneckId], winUtil));
-      const usedBn = usedMap[bottleneckId];
-      const rawCapBn = bnInfo.totalMinutes;
-      effCapBn = (bnUtil > 0 && usedBn > 0) ? parseFloat((usedBn / bnUtil).toFixed(1)) : rawCapBn;
-      flowEfficiency = rawCapBn > 0 ? (effCapBn / rawCapBn) : 1.0;
-    }
-
+    // Capacité brute réelle (plages d'ouverture × emplacements) : aucun recalage artificiel.
+    // En horizon fixé (atelier vide à 06:00), le lot est limité par la montée en charge et la vidange du flux.
     const postesLoad = {};
     Object.keys(rawCapacities).forEach(pId => {
       const capInfo = rawCapacities[pId];
       const used = parseFloat(usedMap[pId].toFixed(1));
-      const effCap = (pId === bottleneckId)
-        ? Math.max(used, parseFloat(Number(effCapBn).toFixed(1)))
-        : Math.max(used, parseFloat((capInfo.totalMinutes * flowEfficiency).toFixed(1)));
+      const effCap = Math.max(used, parseFloat(Number(capInfo.totalMinutes).toFixed(1)));
       const pct = effCap > 0 ? Math.min(100.0, parseFloat(((used / effCap) * 100).toFixed(1))) : 0;
       postesLoad[pId] = {
         nom: capInfo.nom,

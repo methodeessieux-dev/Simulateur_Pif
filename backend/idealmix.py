@@ -471,30 +471,13 @@ class IdealMixPlanner:
             bottleneck_id = "p3"
             max_raw_ratio = raw_ratios["p3"]
 
-        # Capacité utile effective du flux sur l'horizon (tenant compte de l'amorçage J1,
-        # de la vidange aval avant 13:15 et du cadencement inter-postes)
-        if is_multi_day_quota or not bottleneck_id:
-            flow_efficiency = 1.0
-            eff_cap_bn = raw_capacities[bottleneck_id]["total_minutes"] if bottleneck_id else 0.0
-        else:
-            target_end_period = (d_period - 1) * 1440 + min_open_end
-            slack_min = max(0, target_end_period - real_ms)
-            bn_info = raw_capacities[bottleneck_id]
-            tot_win = d_period * bn_info["duration"]
-            win_util = ((tot_win - slack_min) / tot_win) if (tot_win > 0 and slack_min < tot_win) else 1.0
-            bn_util = min(1.0, max(raw_ratios[bottleneck_id], win_util))
-            used_bn = used_map[bottleneck_id]
-            raw_cap_bn = bn_info["total_minutes"]
-            eff_cap_bn = round(used_bn / bn_util, 1) if (bn_util > 0 and used_bn > 0) else raw_cap_bn
-            flow_efficiency = (eff_cap_bn / raw_cap_bn) if raw_cap_bn > 0 else 1.0
-
+        # Capacité brute réelle (plages d'ouverture × emplacements) : aucun recalage artificiel.
+        # En horizon fixé (atelier vide à 06:00), le lot est limité par la montée en charge
+        # et la vidange du flux avant la fermeture des postes aval.
         postes_load = {}
         for pid, cap_info in raw_capacities.items():
             used = round(used_map[pid], 1)
-            if pid == bottleneck_id:
-                eff_cap = max(used, round(float(eff_cap_bn), 1))
-            else:
-                eff_cap = max(used, round(cap_info["total_minutes"] * flow_efficiency, 1))
+            eff_cap = max(used, round(cap_info["total_minutes"], 1))
             pct = min(100.0, round((used / eff_cap * 100.0) if eff_cap > 0 else 0.0, 1))
             postes_load[pid] = {
                 "nom": cap_info["nom"],

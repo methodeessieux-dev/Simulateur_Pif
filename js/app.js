@@ -1699,7 +1699,8 @@ class App {
           <div style="padding:10px 14px; background:var(--lf-warning-bg, #fef3c7); border:1px solid rgba(217,119,6,0.3); border-radius:var(--radius-sm, 6px); font-size:0.85rem; color:var(--lf-text, #1e293b); display:flex; align-items:center; gap:8px;">
             <span style="font-size:1.15rem;">⚠️</span>
             <div>
-              <b>Poste Goulot d'Étranglement :</b> <span style="font-weight:700; color:var(--lf-warning, #d97706);">${mixResult.bottleneckNom}</span> saturé à <b>${mixResult.bottleneckPercent}%</b>
+              <b>Poste le plus chargé :</b> <span style="font-weight:700; color:var(--lf-warning, #d97706);">${mixResult.bottleneckNom}</span> à <b>${mixResult.bottleneckPercent}%</b> de sa capacité brute
+              ${mixResult.bottleneckPercent < 90 ? `<div style="font-size:0.78rem; margin-top:4px; opacity:0.85;">Démarrage à vide : montée en charge et vidange du flux avant fermeture des postes aval limitent le lot. Pour saturer le goulot, utiliser le mode « Régime Stabilisé ».</div>` : ''}
             </div>
           </div>
         `;
