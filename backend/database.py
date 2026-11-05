@@ -54,10 +54,22 @@ DEFAULT_FALLBACK_CONFIG = {
 
 def get_connection() -> pyodbc.Connection:
     """Établit et retourne une connexion pyodbc vers PostgreSQL."""
-    conn_str = os.getenv(
-        "ODBC_CONNECTION_STRING",
-        "DSN=PostgreSQL35W;DATABASE=lormafer;SERVER=srv-dbpsql.lf-lormafer.local;",
-    )
+    # Connexion sans DSN (le DSN utilisateur n'existe que dans la session Windows qui l'a créé)
+    uid = os.getenv("DB_UID")
+    if uid:
+        conn_str = (
+            f"DRIVER={{{os.getenv('DB_DRIVER', 'PostgreSQL Unicode(x64)')}}};"
+            f"SERVER={os.getenv('DB_SERVER', 'srv-dbpsql.lf-lormafer.local')};"
+            f"PORT={os.getenv('DB_PORT', '5432')};"
+            f"DATABASE={os.getenv('DB_DATABASE', 'lormafer')};"
+            f"UID={uid};PWD={os.getenv('DB_PWD', '')};"
+            f"SSLmode={os.getenv('DB_SSLMODE', 'disable')};"
+        )
+    else:
+        conn_str = os.getenv(
+            "ODBC_CONNECTION_STRING",
+            "DSN=PostgreSQL35W;DATABASE=lormafer;SERVER=srv-dbpsql.lf-lormafer.local;",
+        )
     return pyodbc.connect(conn_str, autocommit=False)
 
 
