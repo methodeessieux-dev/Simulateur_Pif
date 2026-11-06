@@ -90,3 +90,32 @@ def test_poste_capacite_tampon():
         postes[0]["capaciteTampon"] = original_capacite
         database.save_config({"postes": postes, "consistances": state["config"]["consistances"]})
 
+
+
+def test_get_connection_retry_then_success(monkeypatch):
+    import pyodbc
+    calls = {"n": 0}
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise pyodbc.OperationalError("08S01", "connexion perdue")
+        return "CONN"
+
+    monkeypatch.setattr(database, "_connect_once", flaky)
+    monkeypatch.setattr(database, "CONNECT_RETRY_DELAY", 0)
+    assert database.get_connection() == "CONN"
+    assert calls["n"] == 3
+
+
+def test_get_connection_unavailable_after_retries(monkeypatch):
+    import pyodbc
+    import pytest
+
+    def down():
+        raise pyodbc.OperationalError("08001", "serveur injoignable")
+
+    monkeypatch.setattr(database, "_connect_once", down)
+    monkeypatch.setattr(database, "CONNECT_RETRY_DELAY", 0)
+    with pytest.raises(database.DatabaseUnavailable):
+        database.get_connection()

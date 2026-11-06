@@ -5,6 +5,8 @@ backend/database.py — Gestion de la persistance PostgreSQL (tables essieux_*)
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 import pyodbc
 from dotenv import load_dotenv
@@ -52,7 +54,31 @@ DEFAULT_FALLBACK_CONFIG = {
 }
 
 
+class DatabaseUnavailable(Exception):
+    """Serveur PostgreSQL injoignable après plusieurs tentatives."""
+
+
+# Une seule écriture à la fois : évite les deadlocks entre deux sauvegardes qui se chevauchent
+_WRITE_LOCK = threading.Lock()
+
+CONNECT_ATTEMPTS = 3
+CONNECT_RETRY_DELAY = 0.5  # secondes
+
+
 def get_connection() -> pyodbc.Connection:
+    """Établit une connexion PostgreSQL, avec nouvelles tentatives sur erreur transitoire."""
+    last_exc = None
+    for attempt in range(CONNECT_ATTEMPTS):
+        try:
+            return _connect_once()
+        except pyodbc.Error as exc:
+            last_exc = exc
+            if attempt < CONNECT_ATTEMPTS - 1:
+                time.sleep(CONNECT_RETRY_DELAY)
+    raise DatabaseUnavailable(str(last_exc)) from last_exc
+
+
+def _connect_once() -> pyodbc.Connection:
     """Établit et retourne une connexion pyodbc vers PostgreSQL."""
     # Connexion sans DSN (le DSN utilisateur n'existe que dans la session Windows qui l'a créé)
     uid = os.getenv("DB_UID")
@@ -382,16 +408,17 @@ def get_full_state() -> dict:
 
 def save_config(config_data: dict) -> dict:
     """Sauvegarde la configuration (postes, consistances, opérations) dans PostgreSQL et met à jour config.json."""
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
-        _write_config_to_cursor(cur, config_data)
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+    with _WRITE_LOCK:
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            _write_config_to_cursor(cur, config_data)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     # Sauvegarde miroir dans config.json pour garder le fichier synchronisé
     try:
@@ -411,6 +438,12 @@ def reset_config() -> dict:
 
 def save_sample(essieux: list, preloads: dict) -> dict:
     """Sauvegarde l'échantillon d'essieux et les essieux en attente (preloads) dans PostgreSQL."""
+    with _WRITE_LOCK:
+        _write_sample(essieux, preloads)
+    return get_full_state()
+
+
+def _write_sample(essieux: list, preloads: dict) -> None:
     conn = get_connection()
     try:
         cur = conn.cursor()
@@ -448,8 +481,6 @@ def save_sample(essieux: list, preloads: dict) -> dict:
         raise
     finally:
         conn.close()
-
-    return get_full_state()
 
 
 def check_db_status() -> dict:

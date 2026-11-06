@@ -141,6 +141,28 @@ class ConfigManager {
       return false;
     }
 
+    // Une seule requête en vol : les modifications faites pendant l'envoi
+    // sont regroupées et envoyées ensuite (dernier état gagnant).
+    if (this._saving) {
+      this._savePending = true;
+      return this._savePromise;
+    }
+    this._saving = true;
+    this._savePromise = (async () => {
+      let ok;
+      do {
+        this._savePending = false;
+        ok = await this._putConfig();
+      } while (this._savePending && ok);
+      this._saving = false;
+      return ok;
+    })();
+    return this._savePromise;
+  }
+
+  async _putConfig() {
+    // Erreur réseau / 503 = vraie déconnexion ; autre statut = erreur de données (le serveur répond).
+    let unreachable = false;
     try {
       const res = await fetch('/api/config', {
         method: 'PUT',
@@ -153,17 +175,29 @@ class ConfigManager {
         return true;
       }
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || `Erreur HTTP ${res.status}`);
+      unreachable = res.status === 503;
+      const err = new Error(errData.error || `Erreur HTTP ${res.status}`);
+      err.unreachable = unreachable;
+      throw err;
     } catch (e) {
       console.warn('[Config] Échec sauvegarde PostgreSQL :', e);
       const wasConnected = this._pgConnected;
-      this._pgConnected = false;
+      const dbDown = e.unreachable === true || e instanceof TypeError;
+      if (dbDown) this._pgConnected = false;
       this._refreshUI();
       if (typeof window !== 'undefined' && window.app) {
-        const msg = wasConnected
-          ? `⚠️ Serveur déconnecté : ${e.message}`
-          : `⚠️ Serveur Python non démarré. Lancez lancer_simulateur.bat pour synchroniser PostgreSQL.`;
-        window.app._toast(msg, wasConnected ? 'error' : 'warning');
+        let msg, level;
+        if (!dbDown) {
+          msg = `⚠️ Sauvegarde refusée par le serveur : ${e.message}`;
+          level = 'error';
+        } else if (wasConnected) {
+          msg = `⚠️ Serveur PostgreSQL déconnecté : ${e.message}`;
+          level = 'error';
+        } else {
+          msg = `⚠️ Serveur Python non démarré. Lancez lancer_simulateur.bat pour synchroniser PostgreSQL.`;
+          level = 'warning';
+        }
+        window.app._toast(msg, level);
       }
       return false;
     }

@@ -165,6 +165,8 @@ def api_save_config():
         config_data = payload.get("config", payload)
         state = database.save_config(config_data)
         return jsonify(state), 200
+    except database.DatabaseUnavailable as e:
+        return jsonify({"error": str(e), "unavailable": True}), 503
     except Exception as e:
         return jsonify({"error": str(e)}), 400
 
@@ -186,6 +188,8 @@ def api_save_sample():
         preloads = payload.get("preloads", {})
         state = database.save_sample(essieux, preloads)
         return jsonify(state), 200
+    except database.DatabaseUnavailable as e:
+        return jsonify({"error": str(e), "unavailable": True}), 503
     except Exception as e:
         return jsonify({"error": str(e)}), 400
 
