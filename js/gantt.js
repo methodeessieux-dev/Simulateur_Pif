@@ -135,18 +135,15 @@ class GanttRenderer {
     return merged;
   }
 
-  _draw(label) {
-    if (this.container) this.container.innerHTML = '';
-    const HEADER_HEIGHT = 54;
-    const ROW_HEIGHT = 38;
-    const LABEL_WIDTH = 160;
-    const MIN_DURATION_WIDTH = 2;
-
-    // Calculer les lignes (poste × slot)
+  _buildRows() {
     const rows = [];
-    this.postes.forEach(poste => {
+    (this.postes || []).forEach(poste => {
       const bounds = this._getPosteOpeningBounds(poste.id);
-      const maxSlot = Math.max(0, ...this.tasks.filter(t => t.posteId === poste.id).map(t => t.slotIdx));
+      const configuredMaxSlot = Math.max(0, (parseInt(poste.emplacements, 10) || 1) - 1);
+      const maxSlot = Math.max(
+        configuredMaxSlot,
+        ...(this.tasks || []).filter(t => t.posteId === poste.id).map(t => t.slotIdx)
+      );
       for (let s = 0; s <= maxSlot; s++) {
         rows.push({
           posteId: poste.id,
@@ -158,6 +155,18 @@ class GanttRenderer {
         });
       }
     });
+    return rows;
+  }
+
+  _draw(label) {
+    if (this.container) this.container.innerHTML = '';
+    const HEADER_HEIGHT = 54;
+    const ROW_HEIGHT = 38;
+    const LABEL_WIDTH = 160;
+    const MIN_DURATION_WIDTH = 2;
+
+    // Calculer les lignes (poste × slot)
+    const rows = this._buildRows();
 
     if (rows.length === 0) {
       this.container.innerHTML = '<div class="gantt-empty">Aucune tâche à afficher</div>';
