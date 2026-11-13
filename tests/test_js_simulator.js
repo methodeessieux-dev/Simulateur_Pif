@@ -1,4 +1,4 @@
-﻿const assert = require('assert');
+const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -199,9 +199,9 @@ const c2Id = realCfg.consistances[1].id;
 
 const expectedHorizons = [
   [1, 1, 18, 14, 4],
-  [3, 3, 74, 57, 17],
-  [5, 5, 131, 102, 29],
-  [10, 10, 276, 214, 62],
+  [3, 3, 67, 52, 15],
+  [5, 5, 116, 91, 25],
+  [10, 10, 239, 187, 52],
   ['auto', 1, 18, 14, 4]
 ];
 
@@ -279,5 +279,183 @@ assert.deepStrictEqual(
   [[0, 360], [795, 1440]]
 );
 console.log('GanttRenderer segment helpers PASSED !');
+
+console.log('--- TEST 10: test_preloads_continue_downstream_and_empty_essieux ---');
+const samplePostes = [
+  { id: "p1", nom: "Démontage", emplacements: 1, openStart: "06:00", openEnd: "13:15" },
+  { id: "p2", nom: "Reprofilage", emplacements: 2, openStart: "06:00", openEnd: "13:15" }
+];
+const sampleConsistances = [
+  {
+    id: "c1",
+    nom: "IS1",
+    couleur: "#3b82f6",
+    operations: [
+      { id: "op1", posteId: "p1", nom: "Démontage", duree: 10, delai: 0 },
+      { id: "op2", posteId: "p2", nom: "Reprofilage", duree: 30, delai: 5 }
+    ]
+  },
+  {
+    id: "c2",
+    nom: "IS2",
+    couleur: "#f500c8",
+    operations: [
+      { id: "op3", posteId: "p1", nom: "Démontage long", duree: 20, delai: 0 },
+      { id: "op4", posteId: "p2", nom: "Reprofilage long", duree: 40, delai: 5 }
+    ]
+  }
+];
+
+// 1. essieux = [] avec préchargé sur p1 -> continue sur p2
+const preloadsEmpty = { p1: { c1: 1 } };
+const resEmpty = sim.simulate([], samplePostes, sampleConsistances, preloadsEmpty);
+assert.strictEqual(resEmpty.tasks.length, 2);
+assert.deepStrictEqual(resEmpty.tasks.map(t => t.posteId), ["p1", "p2"]);
+assert.strictEqual(resEmpty.makespan, 405); // 06:00 (360) + 10 + 5 + 30
+assert.strictEqual(resEmpty.stats.nbEssieux, 1);
+
+// 2. Préchargé combiné avec 2 essieux normaux
+const essieuxPre = [
+  { id: "e1", nom: "IS1-01", consistanceId: "c1" },
+  { id: "e2", nom: "IS2-01", consistanceId: "c2" }
+];
+const resPre = sim.simulate(essieuxPre, samplePostes, sampleConsistances, { p1: { c1: 1 } });
+assert(resPre.makespan > 0);
+assert.strictEqual(resPre.tasks.length, 6);
+const preloadTasks = resPre.tasks.filter(t => t.isPreload);
+assert.strictEqual(preloadTasks.length, 2);
+assert.deepStrictEqual(preloadTasks.map(t => t.posteId), ["p1", "p2"]);
+assert.strictEqual(preloadTasks[0].essieuxId, preloadTasks[1].essieuxId);
+assert(preloadTasks[1].start >= preloadTasks[0].end + 5);
+assert.strictEqual(resPre.stats.nbEssieux, 3);
+console.log('test_preloads_continue_downstream_and_empty_essieux PASSED !');
+
+console.log('--- TEST 11: test_preloads_downstream_blocking_and_priority ---');
+const postesPrio = [
+  { id: "p1", nom: "P1", emplacements: 1, capaciteTampon: 0, openStart: "00:00", openEnd: "23:59" },
+  { id: "p2", nom: "P2", emplacements: 1, capaciteTampon: 0, openStart: "00:00", openEnd: "23:59" },
+  { id: "p3", nom: "P3", emplacements: 1, capaciteTampon: 0, openStart: "00:00", openEnd: "23:59" }
+];
+const consistancesPrio = [
+  {
+    id: "c1",
+    nom: "C1",
+    operations: [
+      { id: "o1", posteId: "p1", nom: "O1", duree: 10, delai: 0 },
+      { id: "o2", posteId: "p2", nom: "O2", duree: 30, delai: 0 },
+      { id: "o3", posteId: "p3", nom: "O3", duree: 20, delai: 0 }
+    ]
+  }
+];
+const preloadsPrio = { p2: { c1: 1 }, p1: { c1: 1 } };
+const essieuxPrio = [{ id: "e1", nom: "E1", consistanceId: "c1" }];
+const resPrio = sim.simulate(essieuxPrio, postesPrio, consistancesPrio, preloadsPrio);
+
+const p2PreTasks = resPrio.tasks.filter(t => t.essieuxId.startsWith("preload_p2_"));
+const p1PreTasks = resPrio.tasks.filter(t => t.essieuxId.startsWith("preload_p1_"));
+const e1Tasks = resPrio.tasks.filter(t => t.essieuxId === "e1");
+
+assert.deepStrictEqual(p2PreTasks.map(t => t.posteId), ["p2", "p3"]);
+assert.strictEqual(p2PreTasks[0].start, 0);
+assert.strictEqual(p2PreTasks[0].end, 30);
+assert.strictEqual(p2PreTasks[1].start, 30);
+assert.strictEqual(p2PreTasks[1].end, 50);
+
+assert.strictEqual(p1PreTasks[0].end, 10);
+assert.strictEqual(p1PreTasks[0].departure, 30);
+assert.strictEqual(p1PreTasks[0].blocage, 20);
+assert.strictEqual(p1PreTasks[1].start, 30);
+assert.strictEqual(p1PreTasks[1].end, 60);
+assert.strictEqual(p1PreTasks[2].start, 60);
+assert.strictEqual(p1PreTasks[2].end, 80);
+
+assert.strictEqual(e1Tasks[0].start, 30);
+assert.strictEqual(e1Tasks[0].end, 40);
+assert.strictEqual(e1Tasks[0].blocage, 20);
+assert.strictEqual(resPrio.stats.nbEssieux, 3);
+assert.strictEqual(resPrio.stats.totalBlocage, 40);
+assert.strictEqual(resPrio.stats.avgBlocage, Math.round(40 / 3));
+console.log('test_preloads_downstream_blocking_and_priority PASSED !');
+
+console.log('--- TEST 12: test_multiple_preloads_finite_and_zero_buffer ---');
+const postesBufZero = [
+  { id: "p1", nom: "P1", emplacements: 1, capaciteTampon: 0, openStart: "00:00", openEnd: "23:59" },
+  { id: "p2", nom: "P2", emplacements: 1, capaciteTampon: 0, openStart: "00:00", openEnd: "23:59" }
+];
+const postesBufFin = [
+  { id: "p1", nom: "P1", emplacements: 1, capaciteTampon: 2, openStart: "00:00", openEnd: "23:59" },
+  { id: "p2", nom: "P2", emplacements: 1, capaciteTampon: 2, openStart: "00:00", openEnd: "23:59" }
+];
+const consistancesBuf = [
+  {
+    id: "c1",
+    nom: "C1",
+    operations: [
+      { id: "o1", posteId: "p1", nom: "O1", duree: 10, delai: 0 },
+      { id: "o2", posteId: "p2", nom: "O2", duree: 15, delai: 0 }
+    ]
+  }
+];
+const preloadsBuf = { p1: { c1: 3 } };
+const resBufZero = sim.simulate([], postesBufZero, consistancesBuf, preloadsBuf);
+assert.strictEqual(resBufZero.tasks.length, 6);
+const p1Zero = resBufZero.tasks.filter(t => t.posteId === "p1").sort((a, b) => a.start - b.start);
+assert.deepStrictEqual(p1Zero.map(t => t.attenteTampon), [0, 0, 0]);
+
+const resBufFin = sim.simulate([], postesBufFin, consistancesBuf, preloadsBuf);
+const p1Fin = resBufFin.tasks.filter(t => t.posteId === "p1").sort((a, b) => a.start - b.start);
+assert.deepStrictEqual(p1Fin.map(t => t.attenteTampon), [0, 10, 20]);
+assert(resBufFin.stats.avgWait > 0);
+console.log('test_multiple_preloads_finite_and_zero_buffer PASSED !');
+
+console.log('--- TEST 13: test_preloads_night_closing_hours ---');
+const postesNightPre = [
+  { id: "p1", nom: "Démontage", emplacements: 1, capaciteTampon: 0, openStart: "06:00", openEnd: "21:15" },
+  { id: "p2", nom: "Remontage", emplacements: 1, capaciteTampon: 0, openStart: "06:00", openEnd: "13:00" }
+];
+const consistancesNightPre = [
+  {
+    id: "c_long",
+    nom: "Long",
+    operations: [
+      { id: "o1", posteId: "p1", nom: "O1", duree: 15, delai: 0 },
+      { id: "o2", posteId: "p2", nom: "O2", duree: 480, delai: 0 }
+    ]
+  },
+  {
+    id: "c_short",
+    nom: "Short",
+    operations: [
+      { id: "o3", posteId: "p1", nom: "O1", duree: 60, delai: 0 },
+      { id: "o4", posteId: "p2", nom: "O2", duree: 30, delai: 0 }
+    ]
+  }
+];
+const resNightPre = sim.simulate(
+  [{ id: "e1", nom: "E1", consistanceId: "c_short", arrivalTime: 840 }],
+  postesNightPre,
+  consistancesNightPre,
+  { p2: { c_long: 1 } }
+);
+const e1P1 = resNightPre.tasks.find(t => t.essieuxId === "e1" && t.posteId === "p1");
+assert(e1P1, "e1P1 must exist");
+assert.strictEqual(e1P1.departure, 1860);
+assert.strictEqual(e1P1.blocage, 435);
+assert.deepStrictEqual(e1P1.blocageSegments, [[900, 1275], [1800, 1860]]);
+console.log('test_preloads_night_closing_hours PASSED !');
+
+console.log('--- TEST 14: GanttRenderer _buildRows displays all configured emplacements ---');
+const ganttRows = ganttProto._buildRows.call({
+  postes: [{ id: 'p_sec', nom: 'Séchage', emplacements: 3, openStart: '06:15', openEnd: '20:30' }],
+  tasks: [
+    { posteId: 'p_sec', slotIdx: 0, openStart: 375, openEnd: 1230 },
+    { posteId: 'p_sec', slotIdx: 1, openStart: 375, openEnd: 1230 }
+  ],
+  _getPosteOpeningBounds: ganttProto._getPosteOpeningBounds,
+  _parseTime: ganttProto._parseTime
+});
+assert.strictEqual(ganttRows.length, 3);
+assert.deepStrictEqual(ganttRows.map(r => r.label), ['Séchage', '↳ Emplac. 2', '↳ Emplac. 3']);
+console.log('GanttRenderer _buildRows PASSED !');
 
 console.log('ALL JS TESTS PASSED SUCCESSFULLY !');
