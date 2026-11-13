@@ -2,6 +2,8 @@
 backend/simulator.py — Moteur de simulation discrète par événements en Python
 """
 
+import collections
+import heapq
 import math
 
 
@@ -125,62 +127,19 @@ def get_active_opening_minutes(makespan: int, open_start_str: str | None = None,
 class Simulator:
     """Moteur de simulation d'atelier d'essieux."""
 
-    def _find_earliest_acceptance_time(self, poste: dict, earliest_arr: int) -> int:
-        """
-        Détermine l'heure au plus tôt (>= earliest_arr) à laquelle le poste peut accueillir
-        un essieu (soit directement sur un slot libre, soit dans son stock tampon amont).
-        """
-        capacite_tampon = poste.get("capaciteTampon")
-        # Tampon illimité (None ou < 0) : accueil immédiat dès earliest_arr
-        if capacite_tampon is None or capacite_tampon < 0:
-            return earliest_arr
-
-        slots = poste["slots"]
-        buffer_intervals = poste["buffer_intervals"]
-
-        def is_accepted_at(t: int) -> bool:
-            # 1. Un slot est libre à l'instant t
-            if min(slots) <= t:
-                return True
-            # 2. Le tampon amont a de la place à l'instant t
-            if capacite_tampon > 0:
-                count_in_buffer = sum(1 for arr, start in buffer_intervals if arr <= t < start)
-                if count_in_buffer < capacite_tampon:
-                    return True
-            return False
-
-        if is_accepted_at(earliest_arr):
-            return earliest_arr
-
-        # Le poste est saturé à earliest_arr. On recherche le premier instant t > earliest_arr
-        # où un slot se libère ou un essieu du tampon commence son usinage (ce qui libère une place).
-        candidates = set()
-        candidates.update(s for s in slots if s > earliest_arr)
-        candidates.update(start for arr, start in buffer_intervals if start > earliest_arr)
-
-        sorted_candidates = sorted(candidates)
-        for t_cand in sorted_candidates:
-            if is_accepted_at(t_cand):
-                return t_cand
-
-        return max(earliest_arr, min(slots))
-
     def simulate(self, essieux: list, postes: list, consistances: list, preloads: dict | None = None) -> dict:
-        if not essieux:
-            return {"tasks": [], "makespan": 0, "stats": {}}
-
         preloads = preloads or {}
-        tasks = []
-        poste_map = {}
-
         cons_by_id = {c["id"]: c for c in consistances}
 
-        # Initialiser les postes et planifier les essieux préchargés (en attente)
+        # 1. Initialiser l'état des postes
+        poste_state = {}
         for p in postes:
-            emplacements = max(1, int(p.get("emplacements", 1)))
-            slots = [0] * emplacements
+            emplacements = max(1, int(p.get("emplacements", 1) or 1))
             open_start = parse_time_to_minutes(p.get("openStart") or "00:00")
             open_end = parse_time_to_minutes(p.get("openEnd") or "23:59")
+            if open_end <= open_start:
+                open_start = 0
+                open_end = 1440
 
             cap_tampon = p.get("capaciteTampon")
             if cap_tampon is not None:
@@ -193,8 +152,25 @@ class Simulator:
             else:
                 cap_tampon = None
 
-            poste_preloads = preloads.get(p["id"], {}) or {}
-            preload_list = []
+            slots = [{"state": "IDLE", "task": None, "axle": None, "op_idx": None} for _ in range(emplacements)]
+
+            poste_state[p["id"]] = {
+                "id": p["id"],
+                "nom": p["nom"],
+                "emplacements": emplacements,
+                "capaciteTampon": cap_tampon,
+                "openStart": open_start,
+                "openEnd": open_end,
+                "slots": slots,
+                "buffer": collections.deque(),
+                "waiting_outside": collections.deque(),
+            }
+
+        # 2. Construire les essieux préchargés (parcours aval)
+        preloaded_axles = []
+        for p in reversed(postes):
+            p_id = p["id"]
+            poste_preloads = preloads.get(p_id, {}) or {}
             for cons_id, nb in poste_preloads.items():
                 nb_int = int(nb or 0)
                 if nb_int <= 0:
@@ -202,151 +178,283 @@ class Simulator:
                 cons = cons_by_id.get(cons_id)
                 if not cons:
                     continue
-                op = next((o for o in cons.get("operations", []) if o["posteId"] == p["id"]), None)
-                duree = int(op["duree"]) if op else 0
-                if duree <= 0:
+                ops_all = cons.get("operations", [])
+                k = None
+                for i, op in enumerate(ops_all):
+                    if op.get("posteId") == p_id and int(op.get("duree", 0) or 0) > 0:
+                        k = i
+                        break
+                if k is None:
                     continue
-                for _ in range(nb_int):
-                    preload_list.append({"consId": cons_id, "cons": cons, "op": op, "duree": duree})
 
-            for idx, preload_item in enumerate(preload_list):
-                min_val = min(slots)
-                slot_idx = slots.index(min_val)
-                start_earliest = slots[slot_idx]
-                start_time = add_active_minutes(start_earliest, 0, open_start, open_end)
-                end_time = add_active_minutes(start_time, preload_item["duree"], open_start, open_end)
-                slots[slot_idx] = end_time
+                valid_ops = [
+                    dict(op) for op in ops_all[k:]
+                    if op.get("posteId") in poste_state
+                ]
+                if not valid_ops:
+                    continue
+                # 1ère op a delai = 0
+                valid_ops[0]["delai"] = 0
 
-                tasks.append({
-                    "essieuxId": f"preload_{p['id']}_{preload_item['consId']}_{idx}",
-                    "essieuxNom": f"[Attente] {preload_item['cons']['nom']}",
-                    "consistanceId": preload_item["consId"],
-                    "consistanceNom": preload_item["cons"]["nom"],
-                    "consistanceCouleur": preload_item["cons"].get("couleur", "#888"),
-                    "posteId": p["id"],
-                    "posteNom": p["nom"],
-                    "operationNom": f"En cours ({preload_item['op']['nom']})",
-                    "slotIdx": slot_idx,
-                    "start": start_time,
-                    "end": end_time,
-                    "departure": end_time,
-                    "duree": preload_item["duree"],
-                    "delai": 0,
-                    "attente": 0,
-                    "blocage": 0,
-                    "blocageSegments": [],
-                    "attenteTampon": 0,
-                    "openStart": open_start,
-                    "openEnd": open_end,
-                    "isPreload": True,
-                })
+                for idx in range(nb_int):
+                    preloaded_axles.append({
+                        "id": f"preload_{p_id}_{cons_id}_{idx}",
+                        "nom": f"[Attente] {cons.get('nom', cons_id)}",
+                        "consistanceId": cons_id,
+                        "arrivalTime": 0,
+                        "isPreload": True,
+                        "operations": valid_ops,
+                    })
 
-            poste_map[p["id"]] = {
-                **p,
-                "emplacements": emplacements,
-                "capaciteTampon": cap_tampon,
-                "slots": slots,
-                "openStart": open_start,
-                "openEnd": open_end,
-                "buffer_intervals": [],
-            }
-
-        # Simuler le passage séquentiel de chaque essieu
-        for essieu in essieux:
-            consistance = cons_by_id.get(essieu.get("consistanceId"))
-            if not consistance:
+        # 3. Construire les essieux normaux
+        regular_axles = []
+        for e in essieux:
+            cons = cons_by_id.get(e.get("consistanceId"))
+            if not cons:
                 continue
-
             valid_ops = [
-                op for op in consistance.get("operations", [])
-                if op.get("posteId") in poste_map
+                dict(op) for op in cons.get("operations", [])
+                if op.get("posteId") in poste_state
             ]
             if not valid_ops:
                 continue
+            regular_axles.append({
+                "id": e["id"],
+                "nom": e.get("nom", e["id"]),
+                "consistanceId": e.get("consistanceId"),
+                "arrivalTime": int(e.get("arrivalTime", 0) or 0),
+                "isPreload": False,
+                "operations": valid_ops,
+            })
 
-            arrival_time = int(essieu.get("arrivalTime", 0) or 0)
-            essieu_tasks = []
+        total_axles = len(regular_axles) + len(preloaded_axles)
+        if total_axles == 0:
+            return {"tasks": [], "makespan": 0, "stats": {}}
 
-            for op_idx, op in enumerate(valid_ops):
-                poste = poste_map[op["posteId"]]
-                delai = int(op.get("delai", 0) or 0)
-                duree = int(op.get("duree", 0) or 0)
+        # 4. File de priorité événementielle
+        # Tuple: (t, event_prio, tier, seq, event_type, payload)
+        # event_prio: 0 = FINISH_WORK, 1 = ARRIVE_AT_POSTE
+        # tier: 0 = preload, 1 = regular
+        heap = []
+        seq_counter = 0
 
-                # 1. Calcul de l'heure d'arrivée au plus tôt devant ce poste
-                if op_idx == 0:
-                    earliest_arr = arrival_time + delai
-                else:
-                    prev_task = essieu_tasks[-1]
-                    earliest_arr = prev_task["end"] + delai
+        # Planifier les arrivées initiales
+        for axle in preloaded_axles:
+            seq_counter += 1
+            heapq.heappush(heap, (0, 1, 0, seq_counter, "ARRIVE_AT_POSTE", (axle, 0)))
 
-                # 2. Heure d'acceptation sur ce poste (tampon ou slot direct)
-                t_arr = self._find_earliest_acceptance_time(poste, earliest_arr)
+        for axle in regular_axles:
+            seq_counter += 1
+            first_op_delai = int(axle["operations"][0].get("delai", 0) or 0)
+            t_arr = axle["arrivalTime"] + first_op_delai
+            heapq.heappush(heap, (t_arr, 1, 1, seq_counter, "ARRIVE_AT_POSTE", (axle, 0)))
 
-                # 3. Si ce n'est pas la 1ère op, mettre à jour le départ et le blocage de l'op précédente
-                if op_idx > 0:
-                    prev_task = essieu_tasks[-1]
-                    prev_poste = poste_map[prev_task["posteId"]]
-                    prev_departure = t_arr - delai
-                    prev_blocage = get_active_minutes_between(
-                        prev_task["end"],
-                        prev_departure,
-                        prev_poste["openStart"],
-                        prev_poste["openEnd"],
-                    )
-                    prev_task["departure"] = prev_departure
-                    prev_task["blocage"] = prev_blocage
-                    prev_task["blocageSegments"] = get_active_intervals_between(
-                        prev_task["end"],
-                        prev_departure,
-                        prev_poste["openStart"],
-                        prev_poste["openEnd"],
-                    )
-                    prev_poste["slots"][prev_task["slotIdx"]] = prev_departure
+        tasks = []
 
-                # 4. Planifier l'usinage sur ce poste
-                min_slot_time = min(poste["slots"])
-                slot_idx = poste["slots"].index(min_slot_time)
-                slot_free_at = poste["slots"][slot_idx]
+        def can_admit_outside(p_st) -> bool:
+            if any(s["state"] == "IDLE" for s in p_st["slots"]):
+                return True
+            if p_st["capaciteTampon"] is None:
+                return True
+            return len(p_st["buffer"]) < p_st["capaciteTampon"]
 
-                start_earliest = max(t_arr, slot_free_at)
-                start_time = add_active_minutes(start_earliest, 0, poste["openStart"], poste["openEnd"])
-                end_time = add_active_minutes(start_time, duree, poste["openStart"], poste["openEnd"])
+        def start_work_on_slot(p_st, slot_idx, axle, op_idx, t, t_arr_buffer=None):
+            nonlocal seq_counter
+            ops = axle["operations"]
+            op = ops[op_idx]
+            duree = int(op.get("duree", 0) or 0)
+            delai = int(op.get("delai", 0) or 0)
+            start_time = add_active_minutes(t, 0, p_st["openStart"], p_st["openEnd"])
+            end_time = add_active_minutes(start_time, duree, p_st["openStart"], p_st["openEnd"])
 
+            if t_arr_buffer is not None:
                 attente_tampon = get_active_minutes_between(
-                    t_arr, start_time, poste["openStart"], poste["openEnd"]
+                    t_arr_buffer, start_time, p_st["openStart"], p_st["openEnd"]
                 )
-                if start_time > t_arr:
-                    poste["buffer_intervals"].append((t_arr, start_time))
+            else:
+                attente_tampon = 0
 
-                poste["slots"][slot_idx] = end_time
+            cons = cons_by_id.get(axle["consistanceId"]) or {}
+            is_preload = axle.get("isPreload", False)
 
-                task = {
-                    "essieuxId": essieu["id"],
-                    "essieuxNom": essieu["nom"],
-                    "consistanceId": essieu["consistanceId"],
-                    "consistanceNom": consistance["nom"],
-                    "consistanceCouleur": consistance.get("couleur", "#888"),
-                    "posteId": op["posteId"],
-                    "posteNom": poste["nom"],
-                    "operationNom": op.get("nom", poste["nom"]),
-                    "slotIdx": slot_idx,
-                    "start": start_time,
-                    "end": end_time,
-                    "departure": end_time,  # mis à jour par l'op suivante si blocage
-                    "duree": duree,
-                    "delai": delai,
-                    "attente": attente_tampon,
-                    "blocage": 0,
-                    "blocageSegments": [],
-                    "attenteTampon": attente_tampon,
-                    "openStart": poste["openStart"],
-                    "openEnd": poste["openEnd"],
-                }
-                essieu_tasks.append(task)
-                tasks.append(task)
+            if is_preload and op_idx == 0:
+                op_nom = f"En cours ({op.get('nom', p_st['nom'])})"
+            else:
+                op_nom = op.get("nom", p_st["nom"])
+
+            task = {
+                "essieuxId": axle["id"],
+                "essieuxNom": axle["nom"],
+                "consistanceId": axle["consistanceId"],
+                "consistanceNom": cons.get("nom", axle["consistanceId"]),
+                "consistanceCouleur": cons.get("couleur", "#888"),
+                "posteId": p_st["id"],
+                "posteNom": p_st["nom"],
+                "operationNom": op_nom,
+                "slotIdx": slot_idx,
+                "start": start_time,
+                "end": end_time,
+                "departure": end_time,
+                "duree": duree,
+                "delai": delai,
+                "attente": attente_tampon,
+                "blocage": 0,
+                "blocageSegments": [],
+                "attenteTampon": attente_tampon,
+                "openStart": p_st["openStart"],
+                "openEnd": p_st["openEnd"],
+            }
+            if is_preload:
+                task["isPreload"] = True
+
+            tasks.append(task)
+            p_st["slots"][slot_idx] = {
+                "state": "WORKING",
+                "task": task,
+                "axle": axle,
+                "op_idx": op_idx,
+            }
+            seq_counter += 1
+            heapq.heappush(heap, (end_time, 0, 0, seq_counter, "FINISH_WORK", (p_st["id"], slot_idx)))
+
+        def admit_axle_directly(p_st, axle, op_idx, t):
+            idle_slot_idx = None
+            for idx, s in enumerate(p_st["slots"]):
+                if s["state"] == "IDLE":
+                    idle_slot_idx = idx
+                    break
+            if idle_slot_idx is not None:
+                start_work_on_slot(p_st, idle_slot_idx, axle, op_idx, t)
+            else:
+                p_st["buffer"].append({
+                    "axle": axle,
+                    "op_idx": op_idx,
+                    "t_arr": t,
+                })
+
+        def on_slot_freed(p_st, freed_slot_idx, t):
+            nonlocal seq_counter
+            # 1. Si buffer non vide, lancer le 1er du buffer sur le slot libre
+            if p_st["buffer"]:
+                buf_item = p_st["buffer"].popleft()
+                start_work_on_slot(
+                    p_st,
+                    freed_slot_idx,
+                    buf_item["axle"],
+                    buf_item["op_idx"],
+                    t,
+                    t_arr_buffer=buf_item["t_arr"],
+                )
+
+            # 2. Tant que waiting_outside non vide et que le poste a de la capacité
+            while p_st["waiting_outside"] and can_admit_outside(p_st):
+                w_item = p_st["waiting_outside"].popleft()
+                w_axle = w_item["axle"]
+                w_op_idx = w_item["op_idx"]
+                prev_p_id = w_item["prev_poste_id"]
+                prev_s_idx = w_item["prev_slot_idx"]
+
+                if prev_p_id is not None:
+                    # Débloquer le slot amont
+                    prev_p_st = poste_state[prev_p_id]
+                    prev_s = prev_p_st["slots"][prev_s_idx]
+                    prev_task = prev_s["task"]
+                    prev_task["departure"] = t
+                    prev_task["blocage"] = get_active_minutes_between(
+                        prev_task["end"], t, prev_p_st["openStart"], prev_p_st["openEnd"]
+                    )
+                    prev_task["blocageSegments"] = get_active_intervals_between(
+                        prev_task["end"], t, prev_p_st["openStart"], prev_p_st["openEnd"]
+                    )
+                    prev_s["state"] = "IDLE"
+                    prev_s["task"] = None
+                    prev_s["axle"] = None
+                    prev_s["op_idx"] = None
+                    on_slot_freed(prev_p_st, prev_s_idx, t)
+
+                w_delai = int(w_axle["operations"][w_op_idx].get("delai", 0) or 0)
+                if w_delai > 0:
+                    seq_counter += 1
+                    tier = 0 if w_axle.get("isPreload") else 1
+                    heapq.heappush(heap, (t + w_delai, 1, tier, seq_counter, "ARRIVE_AT_POSTE", (w_axle, w_op_idx)))
+                else:
+                    admit_axle_directly(p_st, w_axle, w_op_idx, t)
+
+        # 5. Boucle principale événementielle
+        while heap:
+            t, event_prio, tier, seq, event_type, payload = heapq.heappop(heap)
+
+            if event_type == "FINISH_WORK":
+                p_id, s_idx = payload
+                p_st = poste_state[p_id]
+                slot = p_st["slots"][s_idx]
+                if slot["state"] != "WORKING":
+                    continue
+
+                task = slot["task"]
+                axle = slot["axle"]
+                op_idx = slot["op_idx"]
+                ops = axle["operations"]
+
+                if op_idx == len(ops) - 1:
+                    # Dernière opération
+                    task["departure"] = t
+                    task["blocage"] = 0
+                    task["blocageSegments"] = []
+                    slot["state"] = "IDLE"
+                    slot["task"] = None
+                    slot["axle"] = None
+                    slot["op_idx"] = None
+                    on_slot_freed(p_st, s_idx, t)
+                else:
+                    next_op = ops[op_idx + 1]
+                    next_p_st = poste_state[next_op["posteId"]]
+                    delai = int(next_op.get("delai", 0) or 0)
+
+                    # Peut-il être admis sur next_p_st immédiatement ?
+                    if not next_p_st["waiting_outside"] and can_admit_outside(next_p_st):
+                        task["departure"] = t
+                        task["blocage"] = 0
+                        task["blocageSegments"] = []
+                        slot["state"] = "IDLE"
+                        slot["task"] = None
+                        slot["axle"] = None
+                        slot["op_idx"] = None
+                        on_slot_freed(p_st, s_idx, t)
+
+                        if delai > 0:
+                            seq_counter += 1
+                            tier_axle = 0 if axle.get("isPreload") else 1
+                            heapq.heappush(heap, (t + delai, 1, tier_axle, seq_counter, "ARRIVE_AT_POSTE", (axle, op_idx + 1)))
+                        else:
+                            admit_axle_directly(next_p_st, axle, op_idx + 1, t)
+                    else:
+                        # Bloqué sur le slot courant
+                        slot["state"] = "BLOCKED"
+                        next_p_st["waiting_outside"].append({
+                            "axle": axle,
+                            "op_idx": op_idx + 1,
+                            "prev_poste_id": p_st["id"],
+                            "prev_slot_idx": s_idx,
+                        })
+
+            elif event_type == "ARRIVE_AT_POSTE":
+                axle, op_idx = payload
+                p_id = axle["operations"][op_idx]["posteId"]
+                p_st = poste_state[p_id]
+
+                if not p_st["waiting_outside"] and can_admit_outside(p_st):
+                    admit_axle_directly(p_st, axle, op_idx, t)
+                else:
+                    p_st["waiting_outside"].append({
+                        "axle": axle,
+                        "op_idx": op_idx,
+                        "prev_poste_id": None,
+                        "prev_slot_idx": None,
+                    })
 
         makespan = max((t["departure"] for t in tasks), default=0)
-        stats = self._compute_stats(tasks, postes, makespan, len(essieux))
+        stats = self._compute_stats(tasks, postes, makespan, total_axles)
 
         return {
             "tasks": tasks,
@@ -357,8 +465,6 @@ class Simulator:
     def _compute_stats(self, tasks: list, postes: list, makespan: int, nb_essieux: int) -> dict:
         if makespan == 0:
             return {}
-
-        non_preload_tasks = [t for t in tasks if not t.get("isPreload")]
 
         occupation_by_poste = {}
         for p in postes:
@@ -380,7 +486,7 @@ class Simulator:
             }
 
         wait_by_essieu = {}
-        for t in non_preload_tasks:
+        for t in tasks:
             eid = t["essieuxId"]
             wait_by_essieu[eid] = wait_by_essieu.get(eid, 0) + t.get("attenteTampon", 0)
 
@@ -389,7 +495,7 @@ class Simulator:
         else:
             avg_wait = 0
 
-        total_blocage = sum(t.get("blocage", 0) for t in non_preload_tasks)
+        total_blocage = sum(t.get("blocage", 0) for t in tasks)
         avg_blocage = int(round(total_blocage / max(1, nb_essieux)))
 
         if occupation_by_poste:

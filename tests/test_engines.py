@@ -97,8 +97,136 @@ def test_simulator_with_preloads():
     preloads = {"p1": {"c1": 1}}
     res = simulator.simulate(essieux, SAMPLE_POSTES, SAMPLE_CONSISTANCES, preloads)
     assert res["makespan"] > 0
-    assert len(res["tasks"]) == 5  # 1 preload + 2*2 opérations
-    assert res["stats"]["nbEssieux"] == 2
+    # 1 preload c1 sur p1 poursuit sur p2 (2 tâches) + 2 essieux * 2 opérations = 6 tâches
+    assert len(res["tasks"]) == 6
+    preload_tasks = [t for t in res["tasks"] if t.get("isPreload")]
+    assert len(preload_tasks) == 2
+    assert [t["posteId"] for t in preload_tasks] == ["p1", "p2"]
+    assert preload_tasks[0]["essieuxId"] == preload_tasks[1]["essieuxId"]
+    assert preload_tasks[1]["start"] >= preload_tasks[0]["end"] + 5  # delai=5 sur op2
+    assert res["stats"]["nbEssieux"] == 3
+
+
+def test_simulator_preloads_empty_essieux():
+    preloads = {"p1": {"c1": 1}}
+    res = simulator.simulate([], SAMPLE_POSTES, SAMPLE_CONSISTANCES, preloads)
+    assert len(res["tasks"]) == 2
+    assert [t["posteId"] for t in res["tasks"]] == ["p1", "p2"]
+    assert res["makespan"] == 405  # 06:00 (360) + 10 + 5 + 30
+    assert res["stats"]["nbEssieux"] == 1
+
+
+def test_simulator_preloads_downstream_blocking_and_priority():
+    postes = [
+        {"id": "p1", "nom": "P1", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p2", "nom": "P2", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p3", "nom": "P3", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "O1", "duree": 10, "delai": 0},
+                {"id": "o2", "posteId": "p2", "nom": "O2", "duree": 30, "delai": 0},
+                {"id": "o3", "posteId": "p3", "nom": "O3", "duree": 20, "delai": 0},
+            ],
+        }
+    ]
+    # 1 preload déjà en p2, 1 preload en p1, 1 essieu normal en p1
+    preloads = {"p2": {"c1": 1}, "p1": {"c1": 1}}
+    essieux = [{"id": "e1", "nom": "E1", "consistanceId": "c1"}]
+    res = simulator.simulate(essieux, postes, consistances, preloads)
+
+    p2_pre_tasks = [t for t in res["tasks"] if t["essieuxId"].startswith("preload_p2_")]
+    p1_pre_tasks = [t for t in res["tasks"] if t["essieuxId"].startswith("preload_p1_")]
+    e1_tasks = [t for t in res["tasks"] if t["essieuxId"] == "e1"]
+
+    assert [t["posteId"] for t in p2_pre_tasks] == ["p2", "p3"]
+    assert p2_pre_tasks[0]["start"] == 0 and p2_pre_tasks[0]["end"] == 30
+    assert p2_pre_tasks[1]["start"] == 30 and p2_pre_tasks[1]["end"] == 50
+
+    # Le preload sur p1 termine p1 à 10, bloqué jusqu'à libération de p2 à 30 (blocage=20)
+    assert p1_pre_tasks[0]["end"] == 10
+    assert p1_pre_tasks[0]["departure"] == 30
+    assert p1_pre_tasks[0]["blocage"] == 20
+    assert p1_pre_tasks[1]["start"] == 30 and p1_pre_tasks[1]["end"] == 60
+    assert p1_pre_tasks[2]["start"] == 60 and p1_pre_tasks[2]["end"] == 80
+
+    # E1 entre sur p1 à 30 après déblocage du preload de p1
+    assert e1_tasks[0]["start"] == 30 and e1_tasks[0]["end"] == 40
+    assert e1_tasks[0]["blocage"] == 20
+    assert res["stats"]["nbEssieux"] == 3
+    assert res["stats"]["totalBlocage"] == 40
+    assert res["stats"]["avgBlocage"] == round(40 / 3)
+
+
+def test_simulator_multiple_preloads_finite_and_zero_buffer():
+    postes_zero = [
+        {"id": "p1", "nom": "P1", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p2", "nom": "P2", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+    ]
+    postes_buf = [
+        {"id": "p1", "nom": "P1", "emplacements": 1, "capaciteTampon": 2, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p2", "nom": "P2", "emplacements": 1, "capaciteTampon": 2, "openStart": "00:00", "openEnd": "23:59"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "O1", "duree": 10, "delai": 0},
+                {"id": "o2", "posteId": "p2", "nom": "O2", "duree": 15, "delai": 0},
+            ],
+        }
+    ]
+    preloads = {"p1": {"c1": 3}}
+    res_zero = simulator.simulate([], postes_zero, consistances, preloads)
+    assert len(res_zero["tasks"]) == 6
+    p1_zero = sorted([t for t in res_zero["tasks"] if t["posteId"] == "p1"], key=lambda t: t["start"])
+    assert [t["attenteTampon"] for t in p1_zero] == [0, 0, 0]
+
+    res_buf = simulator.simulate([], postes_buf, consistances, preloads)
+    p1_buf = sorted([t for t in res_buf["tasks"] if t["posteId"] == "p1"], key=lambda t: t["start"])
+    assert [t["attenteTampon"] for t in p1_buf] == [0, 10, 20]
+    assert res_buf["stats"]["avgWait"] > 0
+
+
+def test_simulator_preloads_night_closing_hours():
+    postes = [
+        {"id": "p1", "nom": "Démontage", "emplacements": 1, "capaciteTampon": 0, "openStart": "06:00", "openEnd": "21:15"},
+        {"id": "p2", "nom": "Remontage", "emplacements": 1, "capaciteTampon": 0, "openStart": "06:00", "openEnd": "13:00"},
+    ]
+    consistances = [
+        {
+            "id": "c_long",
+            "nom": "Long",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "O1", "duree": 15, "delai": 0},
+                {"id": "o2", "posteId": "p2", "nom": "O2", "duree": 480, "delai": 0},
+            ],
+        },
+        {
+            "id": "c_short",
+            "nom": "Short",
+            "operations": [
+                {"id": "o3", "posteId": "p1", "nom": "O1", "duree": 60, "delai": 0},
+                {"id": "o4", "posteId": "p2", "nom": "O2", "duree": 30, "delai": 0},
+            ],
+        },
+    ]
+    # Preload long déjà en p2 à 06:00 (prend 420 min J1 + 60 min J2 -> fin 1860)
+    # Essieu normal arrive sur p1 à 840 (14:00), finit à 900, bloqué sur p1 jusqu'à 1860 -> 435 min actifs
+    res = simulator.simulate(
+        [{"id": "e1", "nom": "E1", "consistanceId": "c_short", "arrivalTime": 840}],
+        postes,
+        consistances,
+        {"p2": {"c_long": 1}},
+    )
+    e1_p1 = next(t for t in res["tasks"] if t["essieuxId"] == "e1" and t["posteId"] == "p1")
+    assert e1_p1["departure"] == 1860
+    assert e1_p1["blocage"] == 435
+    assert e1_p1["blocageSegments"] == [[900, 1275], [1800, 1860]]
 
 
 def test_optimizer_methods():
