@@ -784,7 +784,7 @@ select { cursor: pointer; appearance: none; background-image: url("data:image/sv
 }
 .anim-essieu-dot.small { width: 7px; height: 7px; }
 
-.anim-essieu-info { flex: 1; min-width: 0; }
+.anim-essieu-info { width: 100%; flex: 1; min-width: 0; }
 .anim-essieu-name { font-size: 0.78rem; font-weight: 700; color: var(--lf-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .anim-essieu-op   { font-size: 0.68rem; color: var(--lf-text-muted); }
 
@@ -801,8 +801,8 @@ select { cursor: pointer; appearance: none; background-image: url("data:image/sv
 .anim-time-icon { font-size: 1rem; }
 #anim-time-current { font-weight: 700; color: var(--lf-blue-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
 .anim-time-sep, #anim-time-total { color: var(--lf-text-muted); }
-.anim-progress-track { height: 4px; background: #e2e8f0; border-radius: 2px; overflow: hidden; }
-.anim-progress-fill { height: 100%; background: var(--lf-blue-primary); border-radius: 2px; transition: width 0.2s linear; }
+.anim-progress-track { height: 8px; background: #e2e8f0; border-radius: 4px; overflow: hidden; cursor: pointer; }
+.anim-progress-fill { height: 100%; background: var(--lf-blue-primary); border-radius: 4px; transition: width 0.1s linear; pointer-events: none; }
 
 .anim-controls {
   display: flex; align-items: center; gap: 8px; padding-top: 10px;

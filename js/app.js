@@ -858,10 +858,21 @@ class App {
 
   _bindAnimControls() {
     const anim = this.animOpt;
-    document.getElementById('anim-play-opt')?.addEventListener('click', () => anim.play());
-    document.getElementById('anim-pause-opt')?.addEventListener('click', () => anim.pause());
-    document.getElementById('anim-reset-opt')?.addEventListener('click', () => anim.reset());
-    document.getElementById('anim-speed-opt')?.addEventListener('change', (e) => anim.setSpeed(parseFloat(e.target.value)));
+    const playBtn = document.getElementById('anim-play-opt');
+    const pauseBtn = document.getElementById('anim-pause-opt');
+    const resetBtn = document.getElementById('anim-reset-opt');
+    const speedSel = document.getElementById('anim-speed-opt');
+
+    if (playBtn) playBtn.onclick = () => anim.play();
+    if (pauseBtn) pauseBtn.onclick = () => anim.pause();
+    if (resetBtn) resetBtn.onclick = () => anim.reset();
+    if (speedSel) {
+      const initialSpeed = parseFloat(speedSel.value);
+      if (Number.isFinite(initialSpeed) && initialSpeed > 0) {
+        anim.setSpeed(initialSpeed);
+      }
+      speedSel.onchange = (e) => anim.setSpeed(parseFloat(e.target.value));
+    }
   }
 
   async _runOptimization() {

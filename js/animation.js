@@ -22,20 +22,57 @@ class WorkshopAnimator {
   }
 
   init(tasks, essieux, postes, makespan) {
-    this.tasks = tasks;
-    this.essieux = essieux;
-    this.postes = postes;
-    this.makespan = makespan;
-    this.currentTime = 0;
+    this.pause();
+    this.tasks = tasks || [];
+    this.essieux = essieux || [];
+    this.postes = postes || [];
+    this.makespan = makespan || 0;
+
+    this._arrivalByEssieu = new Map();
+    this.essieux.forEach(e => {
+      this._arrivalByEssieu.set(e.id, Number(e.arrivalTime) || 0);
+    });
+
+    this._tasksByEssieu = new Map();
+    this.tasks.forEach(task => {
+      if (!this._tasksByEssieu.has(task.essieuxId)) {
+        this._tasksByEssieu.set(task.essieuxId, []);
+      }
+      this._tasksByEssieu.get(task.essieuxId).push(task);
+    });
+    this._tasksByEssieu.forEach(list => list.sort((a, b) => a.start - b.start));
+
+    this.currentTime = this._getInitialTime();
     this.accumulatedTime = 0;
-    this.isPlaying = false;
     this.lastTimestamp = null;
     this._buildDOM();
     this._updateFrame();
   }
 
+  _getInitialTime() {
+    if (!this.tasks.length || this.makespan <= 0) return 0;
+    const minStart = Math.min(...this.tasks.map(t => t.start));
+    return Math.max(0, Math.min(this.makespan, minStart));
+  }
+
+  _getActiveMinutesBetween(tStart, tEnd, openStart, openEnd) {
+    if (tEnd <= tStart) return 0;
+    const activeLength = openEnd - openStart;
+    if (activeLength <= 0 || activeLength >= 1440) return tEnd - tStart;
+    const activeFromZero = (t) => {
+      if (t <= 0) return 0;
+      const fullDays = Math.floor(t / 1440);
+      const rem = t % 1440;
+      const partial = Math.max(0, Math.min(rem, openEnd) - openStart);
+      return fullDays * activeLength + partial;
+    };
+    return activeFromZero(tEnd) - activeFromZero(tStart);
+  }
+
   _buildDOM() {
     this.container.innerHTML = '';
+    this._slotEls = new Map();
+    this._queueEls = new Map();
 
     // Wrapper principal
     const wrapper = document.createElement('div');
@@ -53,17 +90,20 @@ class WorkshopAnimator {
 
       const slots = document.createElement('div');
       slots.className = 'anim-slots';
-      for (let s = 0; s < poste.emplacements; s++) {
+      const nbSlots = Math.max(1, parseInt(poste.emplacements, 10) || 1);
+      for (let s = 0; s < nbSlots; s++) {
         const slot = document.createElement('div');
         slot.className = 'anim-slot';
         slot.id = `anim-slot-${poste.id}-${s}`;
         slot.innerHTML = '<span class="anim-slot-empty">Libre</span>';
         slots.appendChild(slot);
+        this._slotEls.set(`${poste.id}:${s}`, slot);
       }
 
       const queue = document.createElement('div');
       queue.className = 'anim-queue';
       queue.id = `anim-queue-${poste.id}`;
+      this._queueEls.set(poste.id, queue);
 
       col.appendChild(header);
       col.appendChild(slots);
@@ -78,65 +118,94 @@ class WorkshopAnimator {
     timeBar.className = 'anim-timebar';
     const isMultiDay = this.makespan > 1440;
     const formatTimeDisplay = (mins) => {
+      const rounded = Math.round(mins);
       if (isMultiDay) {
-        const day = Math.floor(mins / 1440) + 1;
-        const timePart = Math.round(mins) % 1440;
+        const day = Math.floor(rounded / 1440) + 1;
+        const timePart = rounded % 1440;
         const h = Math.floor(timePart / 60);
         const m = timePart % 60;
         return `J${day} ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
       }
-      return Math.round(mins) + ' min';
+      return rounded + ' min';
     };
 
     timeBar.innerHTML = `
       <div class="anim-time-display">
         <span class="anim-time-icon">⏱</span>
-        <span id="anim-time-current">${formatTimeDisplay(0)}</span>
+        <span id="anim-time-current">${formatTimeDisplay(this.currentTime)}</span>
         <span class="anim-time-sep">/</span>
         <span id="anim-time-total">${formatTimeDisplay(this.makespan)}</span>
       </div>
-      <div class="anim-progress-track">
+      <div class="anim-progress-track" title="Cliquer ou glisser pour naviguer dans le temps">
         <div class="anim-progress-fill" id="anim-progress-fill" style="width:0%"></div>
       </div>
     `;
     this.container.appendChild(timeBar);
+
+    this._fillEl = timeBar.querySelector('#anim-progress-fill');
+    this._curEl = timeBar.querySelector('#anim-time-current');
+    const track = timeBar.querySelector('.anim-progress-track');
+    if (track) {
+      const seekFromEvent = (e) => {
+        if (this.makespan <= 0) return;
+        const rect = track.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        this.seek(ratio * this.makespan);
+      };
+      let isSeeking = false;
+      track.addEventListener('pointerdown', (e) => {
+        isSeeking = true;
+        if (track.setPointerCapture) track.setPointerCapture(e.pointerId);
+        seekFromEvent(e);
+      });
+      track.addEventListener('pointermove', (e) => {
+        if (isSeeking) seekFromEvent(e);
+      });
+      track.addEventListener('pointerup', () => { isSeeking = false; });
+      track.addEventListener('pointercancel', () => { isSeeking = false; });
+    }
   }
 
   _updateFrame() {
-    const t = this.currentTime;
+    const t = Number.isFinite(this.currentTime) ? this.currentTime : 0;
 
-    // Réinitialiser les slots
-    this.postes.forEach(poste => {
-      for (let s = 0; s < poste.emplacements; s++) {
-        const slot = document.getElementById(`anim-slot-${poste.id}-${s}`);
-        if (slot) slot.innerHTML = '<span class="anim-slot-empty">Libre</span>';
-      }
-      const queue = document.getElementById(`anim-queue-${poste.id}`);
-      if (queue) queue.innerHTML = '';
-    });
+    // Réinitialiser les slots et files
+    if (this._slotEls) {
+      this._slotEls.forEach(slot => {
+        slot.innerHTML = '<span class="anim-slot-empty">Libre</span>';
+      });
+    }
+    if (this._queueEls) {
+      this._queueEls.forEach(queue => {
+        queue.innerHTML = '';
+      });
+    }
 
     // Trouver les tâches actives au temps t (en usinage ou bloquées sur slot)
-    const activeTasks = this.tasks.filter(task => task.start <= t && (task.departure || task.end) > t);
-    const waitingTasks = this.tasks.filter(task => (task.departure || task.end) <= t);
+    const activeTasks = this.tasks.filter(task => task.start <= t && (task.departure ?? task.end) > t);
+    const activeEssieux = new Set(activeTasks.map(task => task.essieuxId));
     const pendingByPoste = {};
 
-    // Essieux en attente dans chaque poste (en file)
-    this.tasks.filter(task => {
-      // En attente = la tâche n'a pas encore commencé, mais l'essieu a libéré le poste précédent
-      const prevTask = this.tasks.filter(prev =>
-        prev.essieuxId === task.essieuxId && (prev.departure || prev.end) <= t
-      ).sort((a, b) => (b.departure || b.end) - (a.departure || a.end))[0];
-      return task.start > t && (prevTask || task.start === 0) && t < task.end;
-    }).forEach(task => {
-      if (!pendingByPoste[task.posteId]) pendingByPoste[task.posteId] = [];
-      if (!pendingByPoste[task.posteId].find(x => x.essieuxId === task.essieuxId)) {
-        pendingByPoste[task.posteId].push(task);
-      }
-    });
+    // Essieux en attente dans chaque poste (uniquement la prochaine opération imminente)
+    if (this._tasksByEssieu) {
+      this._tasksByEssieu.forEach((list, essieuxId) => {
+        if (activeEssieux.has(essieuxId)) return;
+        const idx = list.findIndex(task => task.start > t);
+        if (idx < 0) return;
+        const nextTask = list[idx];
+        const prevTask = idx > 0 ? list[idx - 1] : null;
+        const arrival = this._arrivalByEssieu?.get(essieuxId) ?? 0;
+        const hasArrived = prevTask ? (prevTask.departure ?? prevTask.end) <= t : arrival <= t;
+        if (!hasArrived) return;
+        if (!pendingByPoste[nextTask.posteId]) pendingByPoste[nextTask.posteId] = [];
+        pendingByPoste[nextTask.posteId].push(nextTask);
+      });
+    }
 
     // Afficher les tâches actives
     activeTasks.forEach(task => {
-      const slot = document.getElementById(`anim-slot-${task.posteId}-${task.slotIdx}`);
+      const slot = this._slotEls?.get(`${task.posteId}:${task.slotIdx}`);
       if (slot) {
         const timeOfDay = t % 1440;
         const openStart = typeof task.openStart === 'number' ? task.openStart : 0;
@@ -144,8 +213,9 @@ class WorkshopAnimator {
         const isOpenNow = (openEnd <= openStart || openEnd - openStart >= 1440)
           ? true
           : (timeOfDay >= openStart && timeOfDay < openEnd);
-        const isBlocked = isOpenNow && task.blocage > 0 && t >= task.end && (task.departure || task.end) > t;
-        const progress = t >= task.end ? 100 : Math.min(100, Math.max(0, ((t - task.start) / Math.max(1, task.duree)) * 100));
+        const isBlocked = isOpenNow && task.blocage > 0 && t >= task.end && (task.departure ?? task.end) > t;
+        const elapsedActive = this._getActiveMinutesBetween(task.start, Math.min(t, task.end), openStart, openEnd);
+        const progress = t >= task.end ? 100 : Math.min(100, Math.max(0, (elapsedActive / Math.max(1, task.duree)) * 100));
         slot.innerHTML = `
           <div class="anim-essieu-card" style="border-color:${isBlocked ? '#ef4444' : task.consistanceCouleur}">
             <div class="anim-essieu-dot" style="background:${isBlocked ? '#ef4444' : task.consistanceCouleur}"></div>
@@ -163,13 +233,13 @@ class WorkshopAnimator {
 
     // Afficher les files d'attente
     Object.entries(pendingByPoste).forEach(([posteId, tasks]) => {
-      const queue = document.getElementById(`anim-queue-${posteId}`);
+      const queue = this._queueEls?.get(posteId);
       if (queue && tasks.length > 0) {
         queue.innerHTML = `<div class="anim-queue-label">File (${tasks.length})</div>` +
-          tasks.slice(0, 3).map(t =>
-            `<div class="anim-queue-item" style="border-color:${t.consistanceCouleur}">
-              <div class="anim-essieu-dot small" style="background:${t.consistanceCouleur}"></div>
-              <span>${t.essieuxNom}</span>
+          tasks.slice(0, 3).map(item =>
+            `<div class="anim-queue-item" style="border-color:${item.consistanceCouleur}">
+              <div class="anim-essieu-dot small" style="background:${item.consistanceCouleur}"></div>
+              <span>${item.essieuxNom}</span>
             </div>`
           ).join('') +
           (tasks.length > 3 ? `<div class="anim-queue-more">+${tasks.length - 3}</div>` : '');
@@ -177,19 +247,18 @@ class WorkshopAnimator {
     });
 
     // Mettre à jour la barre de progression
-    const pct = this.makespan > 0 ? Math.min(100, (t / this.makespan) * 100) : 0;
-    const fill = document.getElementById('anim-progress-fill');
-    if (fill) fill.style.width = pct + '%';
-    const cur = document.getElementById('anim-time-current');
-    if (cur) {
+    const pct = this.makespan > 0 ? Math.min(100, Math.max(0, (t / this.makespan) * 100)) : 0;
+    if (this._fillEl) this._fillEl.style.width = pct + '%';
+    if (this._curEl) {
+      const rounded = Math.round(t);
       if (this.makespan > 1440) {
-        const day = Math.floor(t / 1440) + 1;
-        const timePart = Math.round(t) % 1440;
+        const day = Math.floor(rounded / 1440) + 1;
+        const timePart = rounded % 1440;
         const h = Math.floor(timePart / 60);
         const m = timePart % 60;
-        cur.textContent = `J${day} ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} (${Math.round(t)} min)`;
+        this._curEl.textContent = `J${day} ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} (${rounded} min)`;
       } else {
-        cur.textContent = Math.round(t) + ' min';
+        this._curEl.textContent = rounded + ' min';
       }
     }
 
@@ -197,26 +266,32 @@ class WorkshopAnimator {
   }
 
   play() {
-    if (this.isPlaying) return;
-    if (this.currentTime >= this.makespan) this.currentTime = 0;
+    if (this.isPlaying || this.makespan <= 0) return;
+    if (!Number.isFinite(this.currentTime) || this.currentTime >= this.makespan) {
+      this.currentTime = this._getInitialTime();
+    }
     this.isPlaying = true;
     this.lastTimestamp = null;
-    this._loop();
+    this._updateFrame();
+    this.animFrame = requestAnimationFrame((ts) => this._loop(ts));
   }
 
   pause() {
     this.isPlaying = false;
-    if (this.animFrame) cancelAnimationFrame(this.animFrame);
+    if (this.animFrame) {
+      cancelAnimationFrame(this.animFrame);
+      this.animFrame = null;
+    }
   }
 
   reset() {
     this.pause();
-    this.currentTime = 0;
+    this.currentTime = this._getInitialTime();
     this._updateFrame();
   }
 
   setSpeed(speed) {
-    this.speed = speed;
+    if (Number.isFinite(speed) && speed > 0) this.speed = speed;
   }
 
   seek(time) {
@@ -226,8 +301,12 @@ class WorkshopAnimator {
 
   _loop(timestamp) {
     if (!this.isPlaying) return;
+    if (typeof timestamp !== 'number') {
+      this.animFrame = requestAnimationFrame((ts) => this._loop(ts));
+      return;
+    }
     if (this.lastTimestamp === null) this.lastTimestamp = timestamp;
-    const delta = (timestamp - this.lastTimestamp) / 1000; // en secondes
+    const delta = Math.max(0, (timestamp - this.lastTimestamp) / 1000); // en secondes
     this.lastTimestamp = timestamp;
     // Avancer le temps simulé (speed = minutes simulées par seconde réelle)
     this.currentTime += delta * this.speed;
@@ -235,6 +314,7 @@ class WorkshopAnimator {
       this.currentTime = this.makespan;
       this._updateFrame();
       this.isPlaying = false;
+      this.animFrame = null;
       return;
     }
     this._updateFrame();
@@ -242,4 +322,5 @@ class WorkshopAnimator {
   }
 }
 
-window.WorkshopAnimator = WorkshopAnimator;
+if (typeof window !== 'undefined') window.WorkshopAnimator = WorkshopAnimator;
+if (typeof module !== 'undefined' && module.exports) module.exports = { WorkshopAnimator };
