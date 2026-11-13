@@ -3,6 +3,12 @@ tests/test_api.py — Tests d'intégration de l'API REST Python + PostgreSQL
 """
 
 from app import app
+import pytest
+
+
+@pytest.fixture
+def client():
+    return app.test_client()
 
 
 def test_api_status_and_state():
@@ -185,6 +191,63 @@ def test_api_optimize_with_capacite_tampon():
     assert "simResult" in data
     assert "stats" in data["simResult"]
     assert "totalBlocage" in data["simResult"]["stats"]
+
+    # Nettoyage de l'échantillon créé pendant l'optimisation
+    client.put("/api/sample", json={"essieux": [], "preloads": {}})
+
+
+def test_api_simulate_and_optimize_with_only_preloads(client):
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "Op1", "duree": 10, "delai": 0},
+                {"id": "o2", "posteId": "p2", "nom": "Op2", "duree": 20, "delai": 0},
+            ],
+        }
+    ]
+    preloads = {"p1": {"c1": 1}}
+
+    # 1. /api/simulate avec essieux vide et préchargés seuls
+    res_sim = client.post(
+        "/api/simulate",
+        json={
+            "essieux": [],
+            "postes": postes,
+            "consistances": consistances,
+            "preloads": preloads,
+        },
+    )
+    assert res_sim.status_code == 200
+    sim_data = res_sim.get_json()
+    assert sim_data["makespan"] > 0
+    assert sim_data["stats"]["nbEssieux"] == 1
+    assert len(sim_data["tasks"]) == 2
+    assert [t["posteId"] for t in sim_data["tasks"]] == ["p1", "p2"]
+
+    # 2. /api/optimize avec essieux vide et préchargés seuls
+    res_opt = client.post(
+        "/api/optimize",
+        json={
+            "method": "neh",
+            "essieux": [],
+            "postes": postes,
+            "consistances": consistances,
+            "preloads": preloads,
+        },
+    )
+    assert res_opt.status_code == 200
+    opt_data = res_opt.get_json()
+    assert "simResult" in opt_data
+    assert opt_data["simResult"]["makespan"] > 0
+    assert opt_data["simResult"]["stats"]["nbEssieux"] == 1
+    assert len(opt_data["simResult"]["tasks"]) == 2
+    assert [t["posteId"] for t in opt_data["simResult"]["tasks"]] == ["p1", "p2"]
 
     # Nettoyage de l'échantillon créé pendant l'optimisation
     client.put("/api/sample", json={"essieux": [], "preloads": {}})

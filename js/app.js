@@ -834,11 +834,17 @@ class App {
     this._toast(`${added} essieu(x) ajouté(s) (sauvés en base)`, 'success');
   }
 
+  _hasPreloads() {
+    return Object.values(this.preloads || {}).some(consMap =>
+      Object.values(consMap || {}).some(n => (parseInt(n, 10) || 0) > 0)
+    );
+  }
+
   // ── ONGLET SIMULATION ──────────────────────────────────────────────────────
 
   _renderSimulationTab() {
     this._validateState();
-    const canRun = this.essieux.length > 0;
+    const canRun = this.essieux.length > 0 || this._hasPreloads();
     const btnOpt = document.getElementById('btn-run-opt');
     if (btnOpt) btnOpt.disabled = !canRun;
 
@@ -876,7 +882,7 @@ class App {
   }
 
   async _runOptimization() {
-    if (this.essieux.length === 0) { this._toast('Ajoutez des essieux dans l\'échantillon', 'error'); return; }
+    if (this.essieux.length === 0 && !this._hasPreloads()) { this._toast('Ajoutez des essieux dans l\'échantillon ou des préchargements', 'error'); return; }
     const method = document.getElementById('opt-method')?.value || 'neh';
     const { postes, consistances } = this.cfg.data;
 
