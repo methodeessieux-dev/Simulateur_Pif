@@ -1,5 +1,5 @@
 """
-tests/test_database.py — Tests d'intégration PostgreSQL pour les tables essieux_*
+tests/test_database.py — Tests d'intégration PostgreSQL pour les tables frein_*
 """
 
 from backend import database
@@ -19,7 +19,7 @@ def test_init_and_seed_tables():
     assert len(state["config"]["postes"]) >= 1
     assert len(state["config"]["consistances"]) >= 1
 
-    # Vérifier que les 5 tables existent bien dans PostgreSQL avec le préfixe essieux_
+    # Vérifier que les 5 tables existent bien dans PostgreSQL avec le préfixe frein_
     conn = database.get_connection()
     try:
         cur = conn.cursor()
@@ -28,21 +28,21 @@ def test_init_and_seed_tables():
             FROM information_schema.tables
             WHERE table_schema = 'public'
               AND table_name IN (
-                'essieux_postes',
-                'essieux_consistances',
-                'essieux_operations',
-                'essieux_echantillon',
-                'essieux_preloads'
+                'frein_postes',
+                'frein_consistances',
+                'frein_operations',
+                'frein_echantillon',
+                'frein_preloads'
               )
             ORDER BY table_name;
         """)
         tables = [r[0] for r in cur.fetchall()]
         assert tables == [
-            "essieux_consistances",
-            "essieux_echantillon",
-            "essieux_operations",
-            "essieux_postes",
-            "essieux_preloads",
+            "frein_consistances",
+            "frein_echantillon",
+            "frein_operations",
+            "frein_postes",
+            "frein_preloads",
         ]
     finally:
         conn.close()

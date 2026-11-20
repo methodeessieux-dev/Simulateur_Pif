@@ -43,7 +43,7 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name='simulateur_ates',
+    name='simulateur_frein',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -71,7 +71,7 @@ class App {
     if (!btnQuitter) return;
 
     btnQuitter.addEventListener('click', async () => {
-      if (!confirm("Voulez-vous quitter le Simulateur AtEs et arrêter le serveur ?")) {
+      if (!confirm("Voulez-vous quitter le Simulateur Révision Pièces Frein et arrêter le serveur ?")) {
         return;
       }
       try {
@@ -85,7 +85,7 @@ class App {
       document.body.innerHTML = `
         <div style="height: 100vh; width: 100vw; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #f8fafc; color: #1e293b; gap: 14px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
           <div style="background: #1e3a8a; color: white; font-weight: 800; font-size: 14px; padding: 6px 12px; border-radius: 6px; letter-spacing: 1px;">LF LORMAFER</div>
-          <div style="font-size: 24px; font-weight: 800; color: #0284c7;">Simulateur AtEs arrêté</div>
+          <div style="font-size: 24px; font-weight: 800; color: #0284c7;">Simulateur Révision Pièces Frein arrêté</div>
           <div style="font-size: 14px; color: #64748b;">Le serveur local a été arrêté avec succès. Vous pouvez fermer cet onglet en toute sécurité.</div>
           <button onclick="window.close()" style="margin-top: 10px; padding: 8px 18px; border-radius: 6px; background: #0284c7; color: white; border: none; font-weight: 600; cursor: pointer;">Fermer la fenêtre</button>
         </div>
@@ -858,8 +858,8 @@ class App {
     // Export
     const btnExportPNG = document.getElementById('btn-export-png');
     const btnExportPDF = document.getElementById('btn-export-pdf');
-    if (btnExportPNG) btnExportPNG.onclick = () => exportManager.exportPNG('results-export-area', 'gantt-ates.png');
-    if (btnExportPDF) btnExportPDF.onclick = () => exportManager.exportPDF('results-export-area', 'rapport-ates.pdf', 'Simulateur AtEs — Rapport');
+    if (btnExportPNG) btnExportPNG.onclick = () => exportManager.exportPNG('results-export-area', 'gantt-frein.png');
+    if (btnExportPDF) btnExportPDF.onclick = () => exportManager.exportPDF('results-export-area', 'rapport-frein.pdf', 'Simulateur Révision Pièces Frein — Rapport');
   }
 
   _bindAnimControls() {

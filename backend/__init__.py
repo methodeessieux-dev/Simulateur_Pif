@@ -1,1 +1,1 @@
-"""Package backend du Simulateur AtEs (Python + PostgreSQL)."""
+"""Package backend du Simulateur Révision Pièces Frein (Python + PostgreSQL)."""

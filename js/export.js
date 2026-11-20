@@ -4,7 +4,7 @@
  */
 
 class ExportManager {
-  async exportPNG(elementId, filename = 'gantt-ates.png') {
+  async exportPNG(elementId, filename = 'gantt-frein.png') {
     const el = document.getElementById(elementId);
     if (!el) { alert('Élément introuvable pour l\'export.'); return; }
 
@@ -25,7 +25,7 @@ class ExportManager {
     }
   }
 
-  async exportPDF(elementId, filename = 'rapport-ates.pdf', title = 'Simulateur AtEs') {
+  async exportPDF(elementId, filename = 'rapport-frein.pdf', title = 'Simulateur Révision Pièces Frein') {
     const el = document.getElementById(elementId);
     if (!el) { alert('Élément introuvable pour l\'export.'); return; }
 
@@ -75,7 +75,7 @@ class ExportManager {
     }
   }
 
-  async exportFullReport(ganttInitId, ganttOptId, statsEl, filename = 'rapport-complet-ates.pdf') {
+  async exportFullReport(ganttInitId, ganttOptId, statsEl, filename = 'rapport-complet-frein.pdf') {
     try {
       const { jsPDF } = window.jspdf;
       const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
@@ -89,7 +89,7 @@ class ExportManager {
         pdf.setTextColor(245, 158, 11);
         pdf.setFontSize(13);
         pdf.setFont('helvetica', 'bold');
-        pdf.text(`Simulateur AtEs — ${title}`, 14, 12);
+        pdf.text(`Simulateur Révision Pièces Frein — ${title}`, 14, 12);
         pdf.setTextColor(100, 116, 139);
         pdf.setFontSize(8);
         pdf.text(new Date().toLocaleString('fr-FR'), pageW - 14, 12, { align: 'right' });

@@ -545,4 +545,42 @@ def test_blocking_excludes_closed_night_hours():
     assert res["stats"]["occupationByPoste"]["p1"]["dureeBlocage"] == 435
 
 
+def test_external_arrival_waiting_outside_no_double_delai():
+    """
+    Vérifie qu'un essieu en arrivée externe (prev_poste_id is None) bloqué dehors
+    (waiting_outside) ne subit PAS une 2e fois son delai d'arrivée lors de son admission.
+    Poste p1 : emplacements=1, capaciteTampon=0.
+    2 essieux avec op_0 : duree=10, delai=5.
+    e1 arrive à t=5, démarre à 5, finit à 15.
+    e2 arrive à t=5, attend dehors jusqu'à 15, et doit démarrer DIRECTEMENT à 15 (et non 20 !).
+    """
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"}
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "Op1", "duree": 10, "delai": 5}
+            ]
+        }
+    ]
+    essieux = [
+        {"id": "e1", "nom": "E1", "consistanceId": "c1", "arrivalTime": 0},
+        {"id": "e2", "nom": "E2", "consistanceId": "c1", "arrivalTime": 0},
+    ]
+
+    res = simulator.simulate(essieux, postes, consistances)
+    task_e1 = next(t for t in res["tasks"] if t["essieuxId"] == "e1" and t["posteId"] == "p1")
+    task_e2 = next(t for t in res["tasks"] if t["essieuxId"] == "e2" and t["posteId"] == "p1")
+
+    assert task_e1["start"] == 5
+    assert task_e1["end"] == 15
+    assert task_e2["start"] == 15
+    assert task_e2["end"] == 25
+    assert res["makespan"] == 25
+
+
+
 

@@ -458,4 +458,33 @@ assert.strictEqual(ganttRows.length, 3);
 assert.deepStrictEqual(ganttRows.map(r => r.label), ['Séchage', '↳ Emplac. 2', '↳ Emplac. 3']);
 console.log('GanttRenderer _buildRows PASSED !');
 
+console.log('--- TEST 15: test_external_arrival_waiting_outside_no_double_delai ---');
+const postesDelai = [
+  { id: "p1", nom: "Poste 1", emplacements: 1, capaciteTampon: 0, openStart: "00:00", openEnd: "23:59" }
+];
+const consistancesDelai = [
+  {
+    id: "c1",
+    nom: "C1",
+    operations: [
+      { id: "o1", posteId: "p1", nom: "Op1", duree: 10, delai: 5 }
+    ]
+  }
+];
+const essieuxDelai = [
+  { id: "e1", nom: "E1", consistanceId: "c1", arrivalTime: 0 },
+  { id: "e2", nom: "E2", consistanceId: "c1", arrivalTime: 0 }
+];
+const resDelai = sim.simulate(essieuxDelai, postesDelai, consistancesDelai);
+const taskE1Delai = resDelai.tasks.find(t => t.essieuxId === "e1" && t.posteId === "p1");
+const taskE2Delai = resDelai.tasks.find(t => t.essieuxId === "e2" && t.posteId === "p1");
+assert(taskE1Delai, "taskE1Delai must exist");
+assert(taskE2Delai, "taskE2Delai must exist");
+assert.strictEqual(taskE1Delai.start, 5);
+assert.strictEqual(taskE1Delai.end, 15);
+assert.strictEqual(taskE2Delai.start, 15);
+assert.strictEqual(taskE2Delai.end, 25);
+assert.strictEqual(resDelai.makespan, 25);
+console.log('test_external_arrival_waiting_outside_no_double_delai PASSED !');
+
 console.log('ALL JS TESTS PASSED SUCCESSFULLY !');

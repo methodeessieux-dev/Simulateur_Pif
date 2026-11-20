@@ -98,7 +98,7 @@ def test_api_stats():
     assert res.status_code == 200
     data = res.get_json()
     assert data["status"] == "ok"
-    assert data["app"] == "Simulateur AtEs"
+    assert data["app"] == "Simulateur Révision Pièces Frein"
 
 
 def test_api_simulate_with_capacite_tampon():
@@ -229,6 +229,7 @@ def test_api_simulate_and_optimize_with_only_preloads(client):
     assert sim_data["stats"]["nbEssieux"] == 1
     assert len(sim_data["tasks"]) == 2
     assert [t["posteId"] for t in sim_data["tasks"]] == ["p1", "p2"]
+    assert all(t.get("isPreload") is True for t in sim_data["tasks"])
 
     # 2. /api/optimize avec essieux vide et préchargés seuls
     res_opt = client.post(
@@ -248,6 +249,8 @@ def test_api_simulate_and_optimize_with_only_preloads(client):
     assert opt_data["simResult"]["stats"]["nbEssieux"] == 1
     assert len(opt_data["simResult"]["tasks"]) == 2
     assert [t["posteId"] for t in opt_data["simResult"]["tasks"]] == ["p1", "p2"]
+    assert all(t.get("isPreload") is True for t in opt_data["simResult"]["tasks"])
+    assert opt_data["makespan"] == opt_data["simResult"]["makespan"] > 0
 
     # Nettoyage de l'échantillon créé pendant l'optimisation
     client.put("/api/sample", json={"essieux": [], "preloads": {}})

@@ -1,5 +1,5 @@
 """
-backend/database.py — Gestion de la persistance PostgreSQL (tables essieux_*)
+backend/database.py — Gestion de la persistance PostgreSQL (tables frein_*)
 """
 
 import json
@@ -114,16 +114,16 @@ def load_reference_config() -> dict:
 
 def init_db() -> None:
     """
-    Crée toutes les tables nécessaires (préfixées par essieux_) si elles n'existent pas,
-    et peuple la configuration initiale à partir de config.json si essieux_postes est vide.
+    Crée toutes les tables nécessaires (préfixées par frein_) si elles n'existent pas,
+    et peuple la configuration initiale à partir de config.json si frein_postes est vide.
     """
     conn = get_connection()
     try:
         cur = conn.cursor()
 
-        # 1. Table essieux_postes
+        # 1. Table frein_postes
         cur.execute("""
-            CREATE TABLE IF NOT EXISTS essieux_postes (
+            CREATE TABLE IF NOT EXISTS frein_postes (
                 id VARCHAR(64) PRIMARY KEY,
                 nom VARCHAR(255) NOT NULL,
                 emplacements INTEGER NOT NULL DEFAULT 1,
@@ -134,13 +134,13 @@ def init_db() -> None:
             );
         """)
         try:
-            cur.execute("ALTER TABLE essieux_postes ADD COLUMN IF NOT EXISTS capacite_tampon INTEGER DEFAULT NULL;")
+            cur.execute("ALTER TABLE frein_postes ADD COLUMN IF NOT EXISTS capacite_tampon INTEGER DEFAULT NULL;")
         except Exception:
             pass
 
-        # 2. Table essieux_consistances
+        # 2. Table frein_consistances
         cur.execute("""
-            CREATE TABLE IF NOT EXISTS essieux_consistances (
+            CREATE TABLE IF NOT EXISTS frein_consistances (
                 id VARCHAR(64) PRIMARY KEY,
                 nom VARCHAR(255) NOT NULL,
                 couleur VARCHAR(32) NOT NULL DEFAULT '#3b82f6',
@@ -148,12 +148,12 @@ def init_db() -> None:
             );
         """)
 
-        # 3. Table essieux_operations
+        # 3. Table frein_operations
         cur.execute("""
-            CREATE TABLE IF NOT EXISTS essieux_operations (
+            CREATE TABLE IF NOT EXISTS frein_operations (
                 id VARCHAR(64) PRIMARY KEY,
-                consistance_id VARCHAR(64) NOT NULL REFERENCES essieux_consistances(id) ON DELETE CASCADE,
-                poste_id VARCHAR(64) NOT NULL REFERENCES essieux_postes(id) ON DELETE RESTRICT,
+                consistance_id VARCHAR(64) NOT NULL REFERENCES frein_consistances(id) ON DELETE CASCADE,
+                poste_id VARCHAR(64) NOT NULL REFERENCES frein_postes(id) ON DELETE RESTRICT,
                 nom VARCHAR(255) NOT NULL,
                 duree INTEGER NOT NULL,
                 delai INTEGER NOT NULL DEFAULT 0,
@@ -161,21 +161,21 @@ def init_db() -> None:
             );
         """)
 
-        # 4. Table essieux_echantillon
+        # 4. Table frein_echantillon
         cur.execute("""
-            CREATE TABLE IF NOT EXISTS essieux_echantillon (
+            CREATE TABLE IF NOT EXISTS frein_echantillon (
                 id VARCHAR(64) PRIMARY KEY,
                 nom VARCHAR(255) NOT NULL,
-                consistance_id VARCHAR(64) NOT NULL REFERENCES essieux_consistances(id) ON DELETE CASCADE,
+                consistance_id VARCHAR(64) NOT NULL REFERENCES frein_consistances(id) ON DELETE CASCADE,
                 ordre INTEGER NOT NULL DEFAULT 0
             );
         """)
 
-        # 5. Table essieux_preloads
+        # 5. Table frein_preloads
         cur.execute("""
-            CREATE TABLE IF NOT EXISTS essieux_preloads (
-                poste_id VARCHAR(64) NOT NULL REFERENCES essieux_postes(id) ON DELETE CASCADE,
-                consistance_id VARCHAR(64) NOT NULL REFERENCES essieux_consistances(id) ON DELETE CASCADE,
+            CREATE TABLE IF NOT EXISTS frein_preloads (
+                poste_id VARCHAR(64) NOT NULL REFERENCES frein_postes(id) ON DELETE CASCADE,
+                consistance_id VARCHAR(64) NOT NULL REFERENCES frein_consistances(id) ON DELETE CASCADE,
                 quantite INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (poste_id, consistance_id)
             );
@@ -184,7 +184,7 @@ def init_db() -> None:
         conn.commit()
 
         # Vérifier si la base est vide pour faire le seed initial
-        cur.execute("SELECT COUNT(*) FROM essieux_postes;")
+        cur.execute("SELECT COUNT(*) FROM frein_postes;")
         count_postes = cur.fetchone()[0]
         if count_postes == 0:
             seed_data = load_reference_config()
@@ -200,25 +200,25 @@ def init_db() -> None:
 
 def _write_config_to_cursor(cur: pyodbc.Cursor, config_data: dict) -> None:
     """
-    Synchronise essieux_postes, essieux_consistances et essieux_operations
+    Synchronise frein_postes, frein_consistances et frein_operations
     dans la transaction courante.
-    Nettoie également les entrées orphelines dans essieux_echantillon et essieux_preloads.
+    Nettoie également les entrées orphelines dans frein_echantillon et frein_preloads.
     """
     postes = config_data.get("postes", [])
     consistances = config_data.get("consistances", [])
 
     # Supprimer d'abord les opérations (dépendances FK)
-    cur.execute("DELETE FROM essieux_operations;")
+    cur.execute("DELETE FROM frein_operations;")
 
     # Gérer les postes supprimés
     poste_ids = [p["id"] for p in postes]
     if poste_ids:
         placeholders = ",".join(["?"] * len(poste_ids))
-        cur.execute(f"DELETE FROM essieux_preloads WHERE poste_id NOT IN ({placeholders});", poste_ids)
-        cur.execute(f"DELETE FROM essieux_postes WHERE id NOT IN ({placeholders});", poste_ids)
+        cur.execute(f"DELETE FROM frein_preloads WHERE poste_id NOT IN ({placeholders});", poste_ids)
+        cur.execute(f"DELETE FROM frein_postes WHERE id NOT IN ({placeholders});", poste_ids)
     else:
-        cur.execute("DELETE FROM essieux_preloads;")
-        cur.execute("DELETE FROM essieux_postes;")
+        cur.execute("DELETE FROM frein_preloads;")
+        cur.execute("DELETE FROM frein_postes;")
 
     # Upsert des postes avec leur ordre
     for idx, p in enumerate(postes):
@@ -234,7 +234,7 @@ def _write_config_to_cursor(cur: pyodbc.Cursor, config_data: dict) -> None:
 
         cur.execute(
             """
-            INSERT INTO essieux_postes (id, nom, emplacements, capacite_tampon, open_start, open_end, ordre)
+            INSERT INTO frein_postes (id, nom, emplacements, capacite_tampon, open_start, open_end, ordre)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (id) DO UPDATE SET
                 nom = EXCLUDED.nom,
@@ -259,19 +259,19 @@ def _write_config_to_cursor(cur: pyodbc.Cursor, config_data: dict) -> None:
     cons_ids = [c["id"] for c in consistances]
     if cons_ids:
         placeholders = ",".join(["?"] * len(cons_ids))
-        cur.execute(f"DELETE FROM essieux_echantillon WHERE consistance_id NOT IN ({placeholders});", cons_ids)
-        cur.execute(f"DELETE FROM essieux_preloads WHERE consistance_id NOT IN ({placeholders});", cons_ids)
-        cur.execute(f"DELETE FROM essieux_consistances WHERE id NOT IN ({placeholders});", cons_ids)
+        cur.execute(f"DELETE FROM frein_echantillon WHERE consistance_id NOT IN ({placeholders});", cons_ids)
+        cur.execute(f"DELETE FROM frein_preloads WHERE consistance_id NOT IN ({placeholders});", cons_ids)
+        cur.execute(f"DELETE FROM frein_consistances WHERE id NOT IN ({placeholders});", cons_ids)
     else:
-        cur.execute("DELETE FROM essieux_echantillon;")
-        cur.execute("DELETE FROM essieux_preloads;")
-        cur.execute("DELETE FROM essieux_consistances;")
+        cur.execute("DELETE FROM frein_echantillon;")
+        cur.execute("DELETE FROM frein_preloads;")
+        cur.execute("DELETE FROM frein_consistances;")
 
     # Upsert des consistances et insertion de leurs opérations
     for c_idx, c in enumerate(consistances):
         cur.execute(
             """
-            INSERT INTO essieux_consistances (id, nom, couleur, ordre)
+            INSERT INTO frein_consistances (id, nom, couleur, ordre)
             VALUES (?, ?, ?, ?)
             ON CONFLICT (id) DO UPDATE SET
                 nom = EXCLUDED.nom,
@@ -289,7 +289,7 @@ def _write_config_to_cursor(cur: pyodbc.Cursor, config_data: dict) -> None:
         for op_idx, op in enumerate(c.get("operations", [])):
             cur.execute(
                 """
-                INSERT INTO essieux_operations (id, consistance_id, poste_id, nom, duree, delai, ordre)
+                INSERT INTO frein_operations (id, consistance_id, poste_id, nom, duree, delai, ordre)
                 VALUES (?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
@@ -318,7 +318,7 @@ def get_full_state() -> dict:
         # 1. Postes
         cur.execute("""
             SELECT id, nom, emplacements, open_start, open_end, capacite_tampon
-            FROM essieux_postes
+            FROM frein_postes
             ORDER BY ordre ASC, id ASC;
         """)
         postes = [
@@ -336,7 +336,7 @@ def get_full_state() -> dict:
         # 2. Consistances
         cur.execute("""
             SELECT id, nom, couleur
-            FROM essieux_consistances
+            FROM frein_consistances
             ORDER BY ordre ASC, id ASC;
         """)
         cons_rows = cur.fetchall()
@@ -344,7 +344,7 @@ def get_full_state() -> dict:
         # 3. Opérations
         cur.execute("""
             SELECT id, consistance_id, poste_id, nom, duree, delai
-            FROM essieux_operations
+            FROM frein_operations
             ORDER BY consistance_id ASC, ordre ASC;
         """)
         ops_by_cons = {}
@@ -371,7 +371,7 @@ def get_full_state() -> dict:
         # 4. Échantillon d'essieux
         cur.execute("""
             SELECT id, nom, consistance_id
-            FROM essieux_echantillon
+            FROM frein_echantillon
             ORDER BY ordre ASC;
         """)
         essieux = [
@@ -386,7 +386,7 @@ def get_full_state() -> dict:
         # 5. Preloads (files d'attente devant les postes)
         cur.execute("""
             SELECT poste_id, consistance_id, quantite
-            FROM essieux_preloads
+            FROM frein_preloads
             WHERE quantite > 0;
         """)
         preloads = {}
@@ -449,18 +449,18 @@ def _write_sample(essieux: list, preloads: dict) -> None:
         cur = conn.cursor()
 
         # Remplacer l'échantillon
-        cur.execute("DELETE FROM essieux_echantillon;")
+        cur.execute("DELETE FROM frein_echantillon;")
         for idx, e in enumerate(essieux or []):
             cur.execute(
                 """
-                INSERT INTO essieux_echantillon (id, nom, consistance_id, ordre)
+                INSERT INTO frein_echantillon (id, nom, consistance_id, ordre)
                 VALUES (?, ?, ?, ?);
                 """,
                 (str(e["id"]), str(e["nom"]).strip(), str(e["consistanceId"]), idx),
             )
 
         # Remplacer les preloads
-        cur.execute("DELETE FROM essieux_preloads;")
+        cur.execute("DELETE FROM frein_preloads;")
         for poste_id, cons_map in (preloads or {}).items():
             if not isinstance(cons_map, dict):
                 continue
@@ -469,7 +469,7 @@ def _write_sample(essieux: list, preloads: dict) -> None:
                 if qty_int > 0:
                     cur.execute(
                         """
-                        INSERT INTO essieux_preloads (poste_id, consistance_id, quantite)
+                        INSERT INTO frein_preloads (poste_id, consistance_id, quantite)
                         VALUES (?, ?, ?);
                         """,
                         (str(poste_id), str(cons_id), qty_int),

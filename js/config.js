@@ -1,5 +1,5 @@
 /**
- * config.js — Gestion de la configuration et persistance PostgreSQL (tables essieux_*)
+ * config.js — Gestion de la configuration et persistance PostgreSQL (tables frein_*)
  *
  * Priorité de chargement :
  *   1. Base de données PostgreSQL via l'API Python (/api/state)
@@ -12,8 +12,8 @@
  *   - localStorage : toujours (cache immédiat)
  */
 
-const CONFIG_KEY = 'ates_simulator_config';
-const DB_NAME    = 'ates_db';
+const CONFIG_KEY = 'frein_simulator_config';
+const DB_NAME    = 'frein_db';
 const DB_STORE   = 'handles';
 const HANDLE_KEY = 'config_file_handle';
 
@@ -328,7 +328,7 @@ class ConfigManager {
     }
     try {
       const [handle] = await window.showOpenFilePicker({
-        id: 'ates-config',
+        id: 'frein-config',
         types: [{
           description: 'Configuration JSON',
           accept: { 'application/json': ['.json'] }
@@ -388,9 +388,9 @@ class ConfigManager {
 
     if (this._pgConnected) {
       if (statusEl) {
-        statusEl.textContent = `🐘 PostgreSQL (${this._pgDatabase} · essieux_*)`;
+        statusEl.textContent = `🐘 PostgreSQL (${this._pgDatabase} · frein_*)`;
         statusEl.className   = 'file-status file-status--ok';
-        statusEl.title       = `Connecté à ${this._pgServer || 'PostgreSQL'} — Sauvegarde automatique dans les tables essieux_*`;
+        statusEl.title       = `Connecté à ${this._pgServer || 'PostgreSQL'} — Sauvegarde automatique dans les tables frein_*`;
       }
       if (syncBtn)   syncBtn.style.display   = '';
       if (linkBtn)   linkBtn.style.display   = 'none';

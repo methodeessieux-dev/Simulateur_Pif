@@ -1,9 +1,9 @@
 @echo off
 chcp 65001 >nul
-title LORMAFER - Simulateur AtEs
+title LORMAFER - Simulateur Révision Pièces Frein
 cd /d "%~dp0"
 echo ====================================================================
-echo  LORMAFER - Simulateur AtEs (Atelier Maintenance Essieux Wagons)
+echo  LORMAFER - Simulateur Révision Pièces Frein
 echo ====================================================================
 echo Demarrage du serveur et ouverture du navigateur...
 python app.py

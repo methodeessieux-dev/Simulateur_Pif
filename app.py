@@ -1,5 +1,5 @@
 """
-app.py — Serveur Web Python & API REST pour le Simulateur AtEs (PostgreSQL essieux_*)
+app.py — Serveur Web Python & API REST pour le Simulateur Révision Pièces Frein (PostgreSQL frein_*)
 Conforme au standard LORMAFER (SPEC_TECHNIQUE_ET_CHARTE_GRAPHIQUE.md)
 """
 
@@ -110,7 +110,7 @@ def _heartbeat_monitor():
 # Démarrer le moniteur de heartbeat en arrière-plan
 threading.Thread(target=_heartbeat_monitor, daemon=True).start()
 
-# Initialiser les tables PostgreSQL (essieux_*) au chargement
+# Initialiser les tables PostgreSQL (frein_*) au chargement
 try:
     database.init_db()
 except Exception as exc:
@@ -339,7 +339,7 @@ def api_heartbeat():
         except Exception:
             pass
 
-    return jsonify({"status": "ok", "app": "Simulateur AtEs"}), 200
+    return jsonify({"status": "ok", "app": "Simulateur Révision Pièces Frein"}), 200
 
 
 @app.route("/api/shutdown", methods=["POST", "GET"])
@@ -357,7 +357,7 @@ def api_stats():
     status = database.check_db_status()
     return jsonify({
         "status": "ok",
-        "app": "Simulateur AtEs",
+        "app": "Simulateur Révision Pièces Frein",
         "database": status.get("database", "lormafer"),
         "connected": bool(status.get("connected")),
     }), 200
@@ -368,7 +368,7 @@ if __name__ == "__main__":
     port = find_free_port(start_port)
     url = f"http://127.0.0.1:{port}"
     print("=" * 68)
-    print(" LORMAFER - Simulateur AtEs (Atelier Maintenance Essieux Wagons)")
+    print(" LORMAFER - Simulateur Révision Pièces Frein")
     print("=" * 68)
     print(f"Serveur local démarré sur le port {port} (http://127.0.0.1:{port})")
     print("Ouverture automatique du navigateur par défaut...")
