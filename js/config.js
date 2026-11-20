@@ -477,7 +477,11 @@ class ConfigManager {
 
   getPostes() { return this.data.postes; }
 
-  addPoste(nom, emplacements = 1, openStart = '00:00', openEnd = '23:59', capaciteTampon = null) {
+  _normalizeRessource(val) {
+    return val && String(val).trim() ? String(val).trim() : null;
+  }
+
+  addPoste(nom, emplacements = 1, openStart = '00:00', openEnd = '23:59', capaciteTampon = null, ressourcePartagee = null) {
     if (!nom || nom.trim() === '') throw new Error('Nom de poste requis');
     if (emplacements < 1 || emplacements > 20) throw new Error('Emplacements entre 1 et 20');
     let cap = null;
@@ -493,14 +497,15 @@ class ConfigManager {
       emplacements: parseInt(emplacements, 10),
       capaciteTampon: cap,
       openStart: openStart || '00:00',
-      openEnd: openEnd || '23:59'
+      openEnd: openEnd || '23:59',
+      ressourcePartagee: this._normalizeRessource(ressourcePartagee)
     };
     this.data.postes.push(poste);
     this.save();
     return poste;
   }
 
-  updatePoste(id, nom, emplacements, openStart, openEnd, capaciteTampon) {
+  updatePoste(id, nom, emplacements, openStart, openEnd, capaciteTampon, ressourcePartagee) {
     const poste = this.data.postes.find(p => p.id === id);
     if (!poste) throw new Error('Poste introuvable');
     if (nom !== undefined) poste.nom = nom.trim();
@@ -514,6 +519,9 @@ class ConfigManager {
         const val = parseInt(capaciteTampon, 10);
         poste.capaciteTampon = !isNaN(val) && val >= 0 ? val : null;
       }
+    }
+    if (ressourcePartagee !== undefined) {
+      poste.ressourcePartagee = this._normalizeRessource(ressourcePartagee);
     }
     this.save();
     return poste;

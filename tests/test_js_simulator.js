@@ -26,19 +26,23 @@ global.localStorage = {
 global.fetch = async () => ({ ok: false }); // offline fallback
 
 const cm = new ConfigManager();
-const pNew = cm.addPoste("Poste Test", 2, "06:00", "18:00", 3);
+const pNew = cm.addPoste("Poste Test", 2, "06:00", "18:00", 3, "  Op1  ");
 assert.strictEqual(pNew.capaciteTampon, 3);
 assert.strictEqual(pNew.nom, "Poste Test");
+assert.strictEqual(pNew.ressourcePartagee, "Op1");
 
 const pUpdated = cm.updatePoste(pNew.id, "Poste Test Renommé", 2, "06:00", "18:00", null);
 assert.strictEqual(pUpdated.capaciteTampon, null);
 assert.strictEqual(pUpdated.nom, "Poste Test Renommé");
+assert.strictEqual(pUpdated.ressourcePartagee, "Op1");
 
-const pUpdated2 = cm.updatePoste(pNew.id, "Poste Test Renommé", 2, "06:00", "18:00", "5");
+const pUpdated2 = cm.updatePoste(pNew.id, "Poste Test Renommé", 2, "06:00", "18:00", "5", "  Op2  ");
 assert.strictEqual(pUpdated2.capaciteTampon, 5);
+assert.strictEqual(pUpdated2.ressourcePartagee, "Op2");
 
-const pUpdated3 = cm.updatePoste(pNew.id, "Poste Test Renommé", 2, "06:00", "18:00", "");
+const pUpdated3 = cm.updatePoste(pNew.id, "Poste Test Renommé", 2, "06:00", "18:00", "", "");
 assert.strictEqual(pUpdated3.capaciteTampon, null);
+assert.strictEqual(pUpdated3.ressourcePartagee, null);
 
 console.log('ConfigManager tests PASSED !');
 

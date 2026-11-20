@@ -91,6 +91,29 @@ def test_poste_capacite_tampon():
         database.save_config({"postes": postes, "consistances": state["config"]["consistances"]})
 
 
+def test_poste_ressource_partagee():
+    database.init_db()
+    state = database.get_full_state()
+    postes = state["config"]["postes"]
+    assert len(postes) > 0
+    original_res = postes[0].get("ressourcePartagee")
+    try:
+        postes[0]["ressourcePartagee"] = "  Opérateur Test  "
+        database.save_config({"postes": postes, "consistances": state["config"]["consistances"]})
+        reloaded = database.get_full_state()
+        p0 = next(p for p in reloaded["config"]["postes"] if p["id"] == postes[0]["id"])
+        assert p0.get("ressourcePartagee") == "Opérateur Test"
+
+        postes[0]["ressourcePartagee"] = "   "
+        database.save_config({"postes": postes, "consistances": state["config"]["consistances"]})
+        reloaded2 = database.get_full_state()
+        p0_empty = next(p for p in reloaded2["config"]["postes"] if p["id"] == postes[0]["id"])
+        assert p0_empty.get("ressourcePartagee") is None
+    finally:
+        postes[0]["ressourcePartagee"] = original_res
+        database.save_config({"postes": postes, "consistances": state["config"]["consistances"]})
+
+
 
 def test_get_connection_retry_then_success(monkeypatch):
     import pyodbc

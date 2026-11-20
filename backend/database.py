@@ -130,11 +130,13 @@ def init_db() -> None:
                 capacite_tampon INTEGER DEFAULT NULL,
                 open_start VARCHAR(10) NOT NULL DEFAULT '00:00',
                 open_end VARCHAR(10) NOT NULL DEFAULT '23:59',
-                ordre INTEGER NOT NULL DEFAULT 0
+                ordre INTEGER NOT NULL DEFAULT 0,
+                ressource_partagee VARCHAR(100) DEFAULT NULL
             );
         """)
         try:
             cur.execute("ALTER TABLE frein_postes ADD COLUMN IF NOT EXISTS capacite_tampon INTEGER DEFAULT NULL;")
+            cur.execute("ALTER TABLE frein_postes ADD COLUMN IF NOT EXISTS ressource_partagee VARCHAR(100) DEFAULT NULL;")
         except Exception:
             pass
 
@@ -232,17 +234,21 @@ def _write_config_to_cursor(cur: pyodbc.Cursor, config_data: dict) -> None:
             except (ValueError, TypeError):
                 cap_tampon = None
 
+        raw_res = p.get("ressourcePartagee") if "ressourcePartagee" in p else p.get("ressource_partagee")
+        ressource_partagee = (str(raw_res).strip() or None) if raw_res is not None else None
+
         cur.execute(
             """
-            INSERT INTO frein_postes (id, nom, emplacements, capacite_tampon, open_start, open_end, ordre)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO frein_postes (id, nom, emplacements, capacite_tampon, open_start, open_end, ordre, ressource_partagee)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (id) DO UPDATE SET
                 nom = EXCLUDED.nom,
                 emplacements = EXCLUDED.emplacements,
                 capacite_tampon = EXCLUDED.capacite_tampon,
                 open_start = EXCLUDED.open_start,
                 open_end = EXCLUDED.open_end,
-                ordre = EXCLUDED.ordre;
+                ordre = EXCLUDED.ordre,
+                ressource_partagee = EXCLUDED.ressource_partagee;
             """,
             (
                 str(p["id"]),
@@ -252,6 +258,7 @@ def _write_config_to_cursor(cur: pyodbc.Cursor, config_data: dict) -> None:
                 str(p.get("openStart", "00:00")),
                 str(p.get("openEnd", "23:59")),
                 idx,
+                ressource_partagee,
             ),
         )
 
@@ -317,7 +324,7 @@ def get_full_state() -> dict:
 
         # 1. Postes
         cur.execute("""
-            SELECT id, nom, emplacements, open_start, open_end, capacite_tampon
+            SELECT id, nom, emplacements, open_start, open_end, capacite_tampon, ressource_partagee
             FROM frein_postes
             ORDER BY ordre ASC, id ASC;
         """)
@@ -329,6 +336,7 @@ def get_full_state() -> dict:
                 "openStart": row[3],
                 "openEnd": row[4],
                 "capaciteTampon": int(row[5]) if row[5] is not None else None,
+                "ressourcePartagee": row[6],
             }
             for row in cur.fetchall()
         ]
