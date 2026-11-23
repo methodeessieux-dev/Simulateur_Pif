@@ -506,6 +506,26 @@ select { cursor: pointer; appearance: none; background-image: url("data:image/sv
   box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.2);
 }
 
+.poste-ressource-wrap {
+  display: flex; align-items: center; gap: 4px; flex-shrink: 0;
+}
+.poste-ressource-label {
+  font-size: 0.78rem; color: #475569; white-space: nowrap;
+}
+.poste-inline-ressource {
+  width: 115px;
+  background: var(--lf-blue-pastel);
+  border: 1px solid var(--lf-blue-pastel-border);
+  border-radius: 6px; color: var(--lf-blue-text);
+  padding: 4px 8px; font-size: 0.82rem; font-weight: 600;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  transition: all 0.15s; outline: none;
+}
+.poste-inline-ressource:focus {
+  border-color: var(--lf-blue-primary);
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.2);
+}
+
 .poste-icon {
   width: 28px; height: 28px; background: var(--lf-blue-pastel); border: 1px solid var(--lf-blue-pastel-border);
   border-radius: 6px; display: flex; align-items: center; justify-content: center;
@@ -769,6 +789,18 @@ select { cursor: pointer; appearance: none; background-image: url("data:image/sv
   border-bottom: 1px solid var(--lf-border);
   font-size: 0.8rem; font-weight: 700; color: var(--lf-blue-brand);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.anim-poste-operator {
+  padding: 3px 8px;
+  background: var(--lf-blue-pastel, #e0f2fe);
+  border-bottom: 1px solid var(--lf-blue-pastel-border, #bae6fd);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--lf-blue-text, #0369a1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .anim-slots { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
@@ -1132,6 +1164,20 @@ body.config-active .config-only { display: inline-flex !important; }
   background: var(--lf-as400-yellow-hover, #fef9c3);
   border-color: rgba(217, 119, 6, 0.5);
   transform: translateY(-1px);
+}
+
+.badge-ressource {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 12px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--lf-blue-pastel, #e0f2fe);
+  color: var(--lf-blue-text, #0369a1);
+  border: 1px solid var(--lf-blue-pastel-border, #bae6fd);
+  white-space: nowrap;
 }
 
 /* Barres de blocage dans le Gantt */

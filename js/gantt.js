@@ -135,6 +135,16 @@ class GanttRenderer {
     return merged;
   }
 
+  _escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   _buildRows() {
     const rows = [];
     (this.postes || []).forEach(poste => {
@@ -144,6 +154,7 @@ class GanttRenderer {
         configuredMaxSlot,
         ...(this.tasks || []).filter(t => t.posteId === poste.id).map(t => t.slotIdx)
       );
+      const resName = poste.ressourcePartagee || null;
       for (let s = 0; s <= maxSlot; s++) {
         rows.push({
           posteId: poste.id,
@@ -151,7 +162,8 @@ class GanttRenderer {
           slot: s,
           openStart: bounds.openStart,
           openEnd: bounds.openEnd,
-          label: s === 0 ? poste.nom : `↳ Emplac. ${s + 1}`
+          ressourcePartagee: resName,
+          label: s === 0 ? (resName ? `${poste.nom} (👤 ${resName})` : poste.nom) : `↳ Emplac. ${s + 1}`
         });
       }
     });
@@ -254,14 +266,35 @@ class GanttRenderer {
         svg.appendChild(sep);
       }
 
-      const lbl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      lbl.setAttribute('x', 10); lbl.setAttribute('y', y + ROW_HEIGHT / 2 + 4);
-      lbl.setAttribute('fill', isFirst ? '#cbd5e1' : '#64748b');
-      lbl.setAttribute('font-size', isFirst ? '12' : '10');
-      lbl.setAttribute('font-weight', isFirst ? '600' : '400');
-      lbl.setAttribute('font-family', 'Inter, sans-serif');
-      lbl.textContent = row.label.length > 18 ? row.label.slice(0, 17) + '…' : row.label;
-      svg.appendChild(lbl);
+      if (isFirst && row.ressourcePartagee) {
+        const lbl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        lbl.setAttribute('x', 10); lbl.setAttribute('y', y + ROW_HEIGHT / 2 - 2);
+        lbl.setAttribute('fill', '#cbd5e1');
+        lbl.setAttribute('font-size', '11');
+        lbl.setAttribute('font-weight', '600');
+        lbl.setAttribute('font-family', 'Inter, sans-serif');
+        lbl.textContent = row.posteNom.length > 18 ? row.posteNom.slice(0, 17) + '…' : row.posteNom;
+        svg.appendChild(lbl);
+
+        const resLbl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        resLbl.setAttribute('x', 10); resLbl.setAttribute('y', y + ROW_HEIGHT / 2 + 11);
+        resLbl.setAttribute('fill', '#38bdf8');
+        resLbl.setAttribute('font-size', '9.5');
+        resLbl.setAttribute('font-weight', '500');
+        resLbl.setAttribute('font-family', 'Inter, sans-serif');
+        const resText = `👤 ${row.ressourcePartagee}`;
+        resLbl.textContent = resText.length > 22 ? resText.slice(0, 21) + '…' : resText;
+        svg.appendChild(resLbl);
+      } else {
+        const lbl = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        lbl.setAttribute('x', 10); lbl.setAttribute('y', y + ROW_HEIGHT / 2 + 4);
+        lbl.setAttribute('fill', isFirst ? '#cbd5e1' : '#64748b');
+        lbl.setAttribute('font-size', isFirst ? '12' : '10');
+        lbl.setAttribute('font-weight', isFirst ? '600' : '400');
+        lbl.setAttribute('font-family', 'Inter, sans-serif');
+        lbl.textContent = row.label.length > 18 ? row.label.slice(0, 17) + '…' : row.label;
+        svg.appendChild(lbl);
+      }
     });
 
     // Grille temporelle : horaires clés 06:00, 13:15, 21:15 chaque jour (ou pas réguliers si cycle court 24/7)
@@ -389,8 +422,10 @@ class GanttRenderer {
         svg.appendChild(delaiRect);
       }
 
-      // Découpage de la barre d'usinage sur les plages d'ouverture [openStart, openEnd]
-      let workSegments = this._getActiveSegments(task.start, task.end, openStart, openEnd);
+      // Découpage de la barre d'usinage sur les segments de travail exacts ou les plages d'ouverture
+      let workSegments = (Array.isArray(task.workSegments) && task.workSegments.length > 0)
+        ? task.workSegments
+        : this._getActiveSegments(task.start, task.end, openStart, openEnd);
       if (workSegments.length === 0 && task.duree > 0) {
         workSegments = [[task.start, task.start + task.duree]];
       }
@@ -539,13 +574,18 @@ class GanttRenderer {
       ? `<div style="color:#ef4444;font-weight:600">⛔ Blocage machine amont : <b>${task.blocage} min</b></div>`
       : '';
 
+    const ressourceLine = task.ressourcePartagee
+      ? `<div>👤 <b>Personne :</b> ${this._escapeHtml(task.ressourcePartagee)}</div>`
+      : '';
+
     this.tooltip.innerHTML = `
-      <div style="font-weight:700;color:${task.consistanceCouleur};margin-bottom:4px;">
-        ${task.essieuxNom}
+      <div style="font-weight:700;color:${this._escapeHtml(task.consistanceCouleur)};margin-bottom:4px;">
+        ${this._escapeHtml(task.essieuxNom)}
       </div>
-      <div><b>Opération :</b> ${task.operationNom}</div>
-      <div><b>Poste :</b> ${task.posteNom}</div>
-      <div><b>Consistance :</b> ${task.consistanceNom}</div>
+      <div><b>Opération :</b> ${this._escapeHtml(task.operationNom)}</div>
+      <div><b>Poste :</b> ${this._escapeHtml(task.posteNom)}</div>
+      ${ressourceLine}
+      <div><b>Consistance :</b> ${this._escapeHtml(task.consistanceNom)}</div>
       <hr style="border-color:rgba(255,255,255,0.1);margin:6px 0">
       <div>⏱ Début : <b>${formatTime(task.start)}</b></div>
       <div>⏱ Fin : <b>${formatTime(task.end)}</b></div>

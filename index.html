@@ -120,6 +120,11 @@
               <label for="poste-tampon">📦 Tampon</label>
               <input type="number" id="poste-tampon" placeholder="Illimité" min="0" max="99">
             </div>
+            <div class="form-group" style="flex:1; min-width:130px" title="Nom de l'opérateur ou du groupe de ressource partagée (laisser vide si poste dédié)">
+              <label for="poste-ressource">👤 Personne / Groupe</label>
+              <input type="text" id="poste-ressource" list="ressources-datalist" maxlength="100" placeholder="Dédié">
+              <datalist id="ressources-datalist"></datalist>
+            </div>
             <button type="submit" class="btn btn-primary" style="align-self:flex-end; margin-bottom:0">+ Ajouter</button>
           </form>
         </div>

@@ -121,5 +121,30 @@ anim.reset();
 assert.strictEqual(anim.isPlaying, false);
 assert.strictEqual(anim.currentTime, 960);
 
+// Test 5: Shared resource workSegments -> waiting for operator & active operator badge
+const sharedResTasks = [
+  {
+    essieuxId: 'e1', essieuxNom: 'E1', consistanceCouleur: '#3b82f6',
+    posteId: 'p1', slotIdx: 0, operationNom: 'OpShared',
+    start: 0, end: 50, departure: 50, duree: 20, blocage: 0,
+    workSegments: [[0, 10], [40, 50]],
+    ressourcePartagee: 'Op1'
+  }
+];
+anim.init(sharedResTasks, [{ id: 'e1', nom: 'E1', arrivalTime: 0 }], [postes[0]], 50);
+anim.seek(20);
+const slotHtml20 = anim._slotEls.get('p1:0').innerHTML;
+assert.ok(slotHtml20.includes('Attente opérateur'), 'Should show Attente opérateur between segments at t=20');
+assert.ok(slotHtml20.includes('width:50%'), 'Progress should be 50% (10/20) at t=20');
+if (anim._operatorEls && anim._operatorEls.get('p1')) {
+  assert.ok(!anim._operatorEls.get('p1').textContent.includes('Op1'), 'Operator Op1 should not be active at t=20');
+}
+
+anim.seek(45);
+assert.ok(anim._operatorEls && anim._operatorEls.get('p1'), 'Operator badge element must exist on poste');
+assert.ok(anim._operatorEls.get('p1').textContent.includes('Op1'), 'Operator Op1 must be displayed active at t=45');
+assert.ok(!anim._slotEls.get('p1:0').innerHTML.includes('Attente opérateur'), 'Should not show Attente opérateur inside segment at t=45');
+assert.strictEqual(container.children[0].children[0].children[0].textContent, 'Poste 1', 'Poste header text must remain preserved');
+
 console.log('WorkshopAnimator tests PASSED !');
 

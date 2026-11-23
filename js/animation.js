@@ -69,10 +69,21 @@ class WorkshopAnimator {
     return activeFromZero(tEnd) - activeFromZero(tStart);
   }
 
+  _escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   _buildDOM() {
     this.container.innerHTML = '';
     this._slotEls = new Map();
     this._queueEls = new Map();
+    this._operatorEls = new Map();
 
     // Wrapper principal
     const wrapper = document.createElement('div');
@@ -87,6 +98,12 @@ class WorkshopAnimator {
       const header = document.createElement('div');
       header.className = 'anim-poste-header';
       header.textContent = poste.nom;
+
+      const opBadge = document.createElement('div');
+      opBadge.className = 'anim-poste-operator';
+      opBadge.id = `anim-operator-${poste.id}`;
+      opBadge.style.display = 'none';
+      this._operatorEls.set(poste.id, opBadge);
 
       const slots = document.createElement('div');
       slots.className = 'anim-slots';
@@ -106,6 +123,7 @@ class WorkshopAnimator {
       this._queueEls.set(poste.id, queue);
 
       col.appendChild(header);
+      col.appendChild(opBadge);
       col.appendChild(slots);
       col.appendChild(queue);
       wrapper.appendChild(col);
@@ -181,11 +199,18 @@ class WorkshopAnimator {
         queue.innerHTML = '';
       });
     }
+    if (this._operatorEls) {
+      this._operatorEls.forEach(badge => {
+        badge.textContent = '';
+        badge.style.display = 'none';
+      });
+    }
 
     // Trouver les tâches actives au temps t (en usinage ou bloquées sur slot)
     const activeTasks = this.tasks.filter(task => task.start <= t && (task.departure ?? task.end) > t);
     const activeEssieux = new Set(activeTasks.map(task => task.essieuxId));
     const pendingByPoste = {};
+    const activeOperatorsByPoste = new Map();
 
     // Essieux en attente dans chaque poste (uniquement la prochaine opération imminente)
     if (this._tasksByEssieu) {
@@ -214,22 +239,59 @@ class WorkshopAnimator {
           ? true
           : (timeOfDay >= openStart && timeOfDay < openEnd);
         const isBlocked = isOpenNow && task.blocage > 0 && t >= task.end && (task.departure ?? task.end) > t;
-        const elapsedActive = this._getActiveMinutesBetween(task.start, Math.min(t, task.end), openStart, openEnd);
+
+        const hasWorkSegments = Array.isArray(task.workSegments) && task.workSegments.length > 0;
+        let elapsedActive;
+        let inSegment;
+        if (hasWorkSegments) {
+          elapsedActive = task.workSegments.reduce((sum, [s, e]) => sum + Math.max(0, Math.min(t, e) - s), 0);
+          inSegment = task.workSegments.some(([s, e]) => t >= s && t < e);
+        } else {
+          elapsedActive = this._getActiveMinutesBetween(task.start, Math.min(t, task.end), openStart, openEnd);
+          inSegment = isOpenNow && !isBlocked && t < task.end;
+        }
+
+        const isWaitingOperator = isOpenNow && !isBlocked && !inSegment && t < task.end;
+        if (inSegment && task.ressourcePartagee) {
+          if (!activeOperatorsByPoste.has(task.posteId)) {
+            activeOperatorsByPoste.set(task.posteId, new Set());
+          }
+          activeOperatorsByPoste.get(task.posteId).add(task.ressourcePartagee);
+        }
+
         const progress = t >= task.end ? 100 : Math.min(100, Math.max(0, (elapsedActive / Math.max(1, task.duree)) * 100));
+        const statusBadge = isBlocked
+          ? '<span style="color:#ef4444;font-size:10px;font-weight:700">⛔ Bloqué</span>'
+          : (isWaitingOperator ? '<span style="color:#d97706;font-size:10px;font-weight:700">⏳ Attente opérateur</span>' : '');
+        const cardColor = isBlocked ? '#ef4444' : (isWaitingOperator ? '#f59e0b' : this._escapeHtml(task.consistanceCouleur));
+        const barBg = isBlocked
+          ? 'repeating-linear-gradient(45deg, rgba(220, 38, 38, 0.7), rgba(220, 38, 38, 0.7) 3px, rgba(239, 68, 68, 0.9) 3px, rgba(239, 68, 68, 0.9) 6px)'
+          : cardColor;
+
         slot.innerHTML = `
-          <div class="anim-essieu-card" style="border-color:${isBlocked ? '#ef4444' : task.consistanceCouleur}">
-            <div class="anim-essieu-dot" style="background:${isBlocked ? '#ef4444' : task.consistanceCouleur}"></div>
+          <div class="anim-essieu-card" style="border-color:${cardColor}">
+            <div class="anim-essieu-dot" style="background:${cardColor}"></div>
             <div class="anim-essieu-info">
-              <div class="anim-essieu-name">${task.essieuxNom} ${isBlocked ? '<span style="color:#ef4444;font-size:10px;font-weight:700">⛔ Bloqué</span>' : ''}</div>
-              <div class="anim-essieu-op">${task.operationNom}</div>
+              <div class="anim-essieu-name">${this._escapeHtml(task.essieuxNom)} ${statusBadge}</div>
+              <div class="anim-essieu-op">${this._escapeHtml(task.operationNom)}</div>
             </div>
             <div class="anim-essieu-progress">
-              <div class="anim-essieu-bar" style="width:${progress.toFixed(0)}%;background:${isBlocked ? 'repeating-linear-gradient(45deg, rgba(220, 38, 38, 0.7), rgba(220, 38, 38, 0.7) 3px, rgba(239, 68, 68, 0.9) 3px, rgba(239, 68, 68, 0.9) 6px)' : task.consistanceCouleur}"></div>
+              <div class="anim-essieu-bar" style="width:${progress.toFixed(0)}%;background:${barBg}"></div>
             </div>
           </div>
         `;
       }
     });
+
+    if (this._operatorEls) {
+      activeOperatorsByPoste.forEach((ops, posteId) => {
+        const opBadge = this._operatorEls.get(posteId);
+        if (opBadge && ops.size > 0) {
+          opBadge.textContent = `👤 ${Array.from(ops).join(', ')}`;
+          opBadge.style.display = '';
+        }
+      });
+    }
 
     // Afficher les files d'attente
     Object.entries(pendingByPoste).forEach(([posteId, tasks]) => {

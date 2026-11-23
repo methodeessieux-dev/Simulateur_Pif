@@ -134,7 +134,35 @@ class App {
     this._bindConfigEvents();
   }
 
+  _escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  _refreshRessourcesDatalist() {
+    const dl = document.getElementById('ressources-datalist');
+    if (!dl) return;
+    const names = [...new Set(
+      this.cfg.getPostes()
+        .map(p => p.ressourcePartagee)
+        .filter(v => v && String(v).trim() !== '')
+        .map(v => String(v).trim())
+    )];
+    dl.innerHTML = '';
+    names.forEach(name => {
+      const opt = document.createElement('option');
+      opt.value = name;
+      dl.appendChild(opt);
+    });
+  }
+
   _renderPostes() {
+    this._refreshRessourcesDatalist();
     const list = document.getElementById('postes-list');
     if (!list) return;
     const postes = this.cfg.getPostes();
@@ -142,12 +170,18 @@ class App {
       list.innerHTML = '<div class="empty-state">Aucun poste configuré</div>';
       return;
     }
+    const groupCounts = {};
+    postes.forEach(p => {
+      if (p.ressourcePartagee) {
+        groupCounts[p.ressourcePartagee] = (groupCounts[p.ressourcePartagee] || 0) + 1;
+      }
+    });
     list.innerHTML = postes.map((p, i) => `
       <div class="config-item poste-item" data-id="${p.id}">
         <div class="config-item-icon poste-icon">${i + 1}</div>
         <div class="poste-inline-fields" style="flex-wrap:wrap">
           <input class="poste-inline-nom" data-id="${p.id}" type="text"
-            value="${p.nom}" placeholder="Nom du poste" title="Nom du poste" style="flex:2; min-width:120px">
+            value="${this._escapeHtml(p.nom)}" placeholder="Nom du poste" title="Nom du poste" style="flex:2; min-width:120px">
           <div class="poste-empl-wrap">
             <label class="poste-empl-label">Empl.</label>
             <input class="poste-inline-empl" data-id="${p.id}" type="number"
@@ -167,9 +201,17 @@ class App {
             <input class="poste-inline-close" data-id="${p.id}" type="time"
               value="${p.openEnd || '23:59'}" title="Heure de fermeture">
           </div>
+          <div class="poste-ressource-wrap">
+            <label class="poste-ressource-label">👤</label>
+            <input class="poste-inline-ressource" data-id="${p.id}" type="text"
+              list="ressources-datalist" maxlength="100"
+              value="${this._escapeHtml(p.ressourcePartagee || '')}"
+              placeholder="Dédié" title="Personne ou groupe de ressource partagée (laisser vide = dédié)">
+          </div>
           <span class="badge-tampon" data-id="${p.id}" title="Cliquer pour modifier la capacité tampon">
             📦 Tampon: ${p.capaciteTampon !== null && p.capaciteTampon !== undefined ? p.capaciteTampon : 'Illimité'}
           </span>
+          ${p.ressourcePartagee ? `<span class="badge-ressource" title="Ressource partagée entre ${groupCounts[p.ressourcePartagee]} poste(s)">👤 ${this._escapeHtml(p.ressourcePartagee)} (${groupCounts[p.ressourcePartagee]})</span>` : ''}
         </div>
         <div class="config-item-actions">
           <button class="btn-icon poste-up" data-id="${p.id}" title="Monter" ${i === 0 ? 'disabled' : ''}>▲</button>
@@ -237,6 +279,16 @@ class App {
     list.querySelectorAll('.badge-tampon').forEach(badge => {
       badge.addEventListener('click', () => {
         this._editPoste(badge.dataset.id);
+      });
+    });
+
+    list.querySelectorAll('.poste-inline-ressource').forEach(input => {
+      input.addEventListener('change', () => {
+        try {
+          this.cfg.updatePoste(input.dataset.id, undefined, undefined, undefined, undefined, undefined, input.value);
+          this._renderPostes();
+          this._toast('Ressource partagée mise à jour', 'success');
+        } catch (err) { this._toast(err.message, 'error'); }
       });
     });
 
@@ -431,16 +483,20 @@ class App {
             tamponVal = parsed;
           }
         }
+        const ressourceRaw = document.getElementById('poste-ressource')?.value || '';
+        const ressourceVal = ressourceRaw.trim() ? ressourceRaw.trim() : null;
         try {
-          this.cfg.addPoste(nom, emp, openStart, openEnd, tamponVal);
+          this.cfg.addPoste(nom, emp, openStart, openEnd, tamponVal, ressourceVal);
           addPosteForm.reset();
           // Restaurer les valeurs par défaut
           const openEl = document.getElementById('poste-open');
           const closeEl = document.getElementById('poste-close');
           const tamponEl = document.getElementById('poste-tampon');
+          const ressourceEl = document.getElementById('poste-ressource');
           if (openEl) openEl.value = '00:00';
           if (closeEl) closeEl.value = '23:59';
           if (tamponEl) tamponEl.value = '';
+          if (ressourceEl) ressourceEl.value = '';
           this._renderPostes();
           this._toast('Poste ajouté', 'success');
         } catch (err) { this._toast(err.message, 'error'); }
@@ -1008,6 +1064,28 @@ class App {
       return `${mins} min`;
     };
 
+    const resEntries = s.occupationByRessource ? Object.values(s.occupationByRessource) : [];
+    const resSection = resEntries.length > 0 ? `
+      <div class="stat-ressources-section" style="margin-top:14px; padding-top:12px; border-top:1px dashed var(--lf-border, #e2e8f0);">
+        <div style="font-size:0.82rem; font-weight:700; color:var(--text-secondary); margin-bottom:8px;">👤 Ressources partagées</div>
+        ${resEntries.map(r => {
+          const postesLabel = Array.isArray(r.postes) && r.postes.length > 0
+            ? ` (${r.postes.map(n => this._escapeHtml(n)).join(' + ')})`
+            : '';
+          const barColor = r.taux > 90 ? '#ef4444' : r.taux > 70 ? '#22c55e' : r.taux > 40 ? '#f59e0b' : '#3b82f6';
+          return `
+        <div class="stat-occupation-row" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+          <span style="font-weight:600; min-width:130px;">👤 ${this._escapeHtml(r.nom)}<span style="font-size:0.75rem; font-weight:400; color:var(--text-muted);">${postesLabel}</span></span>
+          <div class="stat-bar-wrap" style="flex:1; margin:0 12px; background:rgba(0,0,0,0.06); height:12px; border-radius:6px; overflow:hidden; display:flex;">
+            <div class="stat-bar" style="width:${Math.min(100, r.taux)}%;background:${barColor}" title="Usinage actif: ${r.dureeUsinage || 0} / ${r.capaciteMinutes || 0} min (${r.taux}%)"></div>
+          </div>
+          <div style="display:flex; align-items:center; min-width:160px; justify-content:flex-end; font-size:0.8rem;">
+            <span title="Taux d'occupation ressource partagée">${r.taux}%</span>
+          </div>
+        </div>`;
+        }).join('')}
+      </div>` : '';
+
     el.innerHTML = `
       <div class="stats-grid">
         <div class="stat-card"><div class="stat-value" style="font-size:1.15rem">${formatMakespan(s.makespan)}</div><div class="stat-label">Makespan</div></div>
@@ -1023,6 +1101,7 @@ class App {
         <div class="stat-card"><div class="stat-value">${s.totalOccupation ?? '—'}%</div><div class="stat-label">Occupation moy.</div></div>
       </div>
       <div class="stat-occupation-list" style="margin-top:14px;">${occupRows}</div>
+      ${resSection}
     `;
   }
 
@@ -1273,10 +1352,18 @@ class App {
           `;
         } else {
           // Identifier les goulots d'étranglement (saturation > 100% ou débordement)
-          const bottlenecks = Object.values(multiDayResult.saturationByPoste)
+          const posteBottlenecks = Object.values(multiDayResult.saturationByPoste || {})
             .filter(info => !info.isStable)
-            .map(info => `<li><b>${info.nom}</b> (Saturation : ${info.saturationRate}%${info.endsAfterPeriod ? ', débordement de file d\'attente' : ''})</li>`)
-            .join('');
+            .map(info => `<li><b>${this._escapeHtml(info.nom)}</b> (Saturation : ${info.saturationRate}%${info.endsAfterPeriod ? ', débordement de file d\'attente' : ''})</li>`);
+          const resBottlenecks = Object.values(multiDayResult.saturationByRessource || {})
+            .filter(info => !info.isStable)
+            .map(info => {
+              const postesStr = Array.isArray(info.postes) && info.postes.length > 0
+                ? ` (${info.postes.map(n => this._escapeHtml(n)).join(' + ')})`
+                : '';
+              return `<li><b>👤 ${this._escapeHtml(info.nom)}</b>${postesStr} (Saturation : ${info.saturationRate}%${info.endsAfterPeriod ? ', débordement de file d\'attente' : ''})</li>`;
+            });
+          const bottlenecks = [...posteBottlenecks, ...resBottlenecks].join('');
 
           diagnosticContainer.innerHTML = `
             <div class="ss-alert ss-alert-unstable" style="margin: 0; width: 100%;">
@@ -1294,12 +1381,12 @@ class App {
       // Remplir le tableau des taux de saturation sur 5 jours
       const tbody = document.getElementById('ss-table-body');
       if (tbody) {
-        tbody.innerHTML = postes.map(p => {
+        const posteRows = postes.map(p => {
           const info = multiDayResult.saturationByPoste[p.id];
           if (!info) {
             return `
               <tr>
-                <td>${p.nom}</td>
+                <td>${this._escapeHtml(p.nom)}</td>
                 <td>—</td>
                 <td>—</td>
                 <td>0%</td>
@@ -1314,7 +1401,7 @@ class App {
 
           return `
             <tr>
-              <td><b>${p.nom}</b></td>
+              <td><b>${this._escapeHtml(p.nom)}</b></td>
               <td>${info.totalCapacityMinutes} min</td>
               <td>${info.totalWorkTime} min</td>
               <td style="font-family: monospace; font-weight: 700; color:${info.saturationRate > 100 ? 'var(--red)' : info.saturationRate > 75 ? 'var(--accent)' : 'var(--green)'}">${info.saturationRate}%</td>
@@ -1322,6 +1409,27 @@ class App {
             </tr>
           `;
         }).join('');
+
+        const resEntries = Object.values(multiDayResult.saturationByRessource || {});
+        const resRows = resEntries.map(info => {
+          const statusBadge = info.isStable
+            ? `<span class="ss-badge-status stable">Stable</span>`
+            : `<span class="ss-badge-status unstable">Saturé</span>`;
+          const postesNames = Array.isArray(info.postes) && info.postes.length > 0
+            ? ` <span style="font-size:0.75rem; color:var(--text-muted); font-weight:normal;">(${info.postes.map(n => this._escapeHtml(n)).join(' + ')})</span>`
+            : '';
+          return `
+            <tr class="ss-ressource-row">
+              <td><b>👤 ${this._escapeHtml(info.nom)}</b>${postesNames}</td>
+              <td>${info.totalCapacityMinutes} min</td>
+              <td>${info.totalWorkTime} min</td>
+              <td style="font-family: monospace; font-weight: 700; color:${info.saturationRate > 100 ? 'var(--red)' : info.saturationRate > 75 ? 'var(--accent)' : 'var(--green)'}">${info.saturationRate}%</td>
+              <td>${statusBadge}</td>
+            </tr>
+          `;
+        }).join('');
+
+        tbody.innerHTML = posteRows + resRows;
       }
 
       this._toast('Planification terminée avec succès', 'success');
@@ -1668,8 +1776,10 @@ class App {
     if (alertEl) {
       if (isSteadyState) {
         const bnPoste = postes.find(p => p.id === mixResult.bottleneckPosteId);
-        const bnNom = bnPoste ? bnPoste.nom : (mixResult.bottleneckPosteId || 'Inconnu');
-        const bnPct = (mixResult.rates && mixResult.bottleneckPosteId) ? mixResult.rates[mixResult.bottleneckPosteId] : 0;
+        const bnNom = bnPoste ? bnPoste.nom : (mixResult.bottleneckNom || mixResult.bottleneckPosteId || 'Inconnu');
+        const bnPct = (bnPoste && mixResult.rates && mixResult.bottleneckPosteId)
+          ? mixResult.rates[mixResult.bottleneckPosteId]
+          : (mixResult.bottleneckPercent ?? 0);
 
         let warningUnderload = '';
         const underloadedPostes = postes.filter(p => {
@@ -1678,7 +1788,7 @@ class App {
         });
 
         if (underloadedPostes.length > 0) {
-          const names = underloadedPostes.map(p => p.nom).join(', ');
+          const names = underloadedPostes.map(p => this._escapeHtml(p.nom)).join(', ');
           warningUnderload = `
             <div style="margin-top:6px; font-size:0.78rem; color:var(--text-muted); border-top:1px dashed rgba(2,132,199,0.25); padding-top:4px;">
               💡 <i>Poste(s) à charge modérée (&lt;30%) : ${names}</i>
@@ -1691,7 +1801,7 @@ class App {
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="font-size:1.15rem;">🎯</span>
               <div>
-                <b>Poste Goulot d'Étranglement :</b> <span style="font-weight:700; color:var(--lf-blue-primary, #0284c7);">${bnNom}</span> (charge maximale à <b>${bnPct}%</b>)
+                <b>Poste Goulot d'Étranglement :</b> <span style="font-weight:700; color:var(--lf-blue-primary, #0284c7);">${this._escapeHtml(bnNom)}</span> (charge maximale à <b>${bnPct}%</b>)
               </div>
             </div>
             ${warningUnderload}
@@ -1702,21 +1812,21 @@ class App {
           <div style="padding:12px 14px; background:var(--lf-warning-bg, #fef3c7); border:1px solid rgba(217,119,6,0.35); border-radius:var(--radius-sm, 6px); font-size:0.85rem; color:var(--lf-text, #1e293b); display:flex; flex-direction:column; gap:6px;">
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="font-size:1.2rem;">⏱️</span>
-              <b style="color:var(--lf-warning, #d97706); font-size:0.9rem;">Goulot Temporel Critique : ${mixResult.temporalBottleneck}</b>
+              <b style="color:var(--lf-warning, #d97706); font-size:0.9rem;">Goulot Temporel Critique : ${this._escapeHtml(mixResult.temporalBottleneck)}</b>
             </div>
             <div style="margin-left:26px; line-height:1.45; font-size:0.82rem; color:var(--text-secondary);">
-              Les postes aval (Remontage et Contrôle final) ferment à <b>${mixResult.criticalClosingStr || '13:15'}</b>.
-              Tous les essieux du mix sont terminés à <b>${mixResult.endTimeStr || '13:11'}</b>.
+              Les postes aval (Remontage et Contrôle final) ferment à <b>${this._escapeHtml(mixResult.criticalClosingStr || '13:15')}</b>.
+              Tous les essieux du mix sont terminés à <b>${this._escapeHtml(mixResult.endTimeStr || '13:11')}</b>.
               Les essieux reprofilés l'après-midi ne pourraient pas être contrôlés ni remontés le jour même.
             </div>
           </div>
         `;
-      } else if (mixResult.bottleneckPosteId && mixResult.bottleneckNom) {
+      } else if (mixResult.bottleneckNom) {
         alertEl.innerHTML = `
           <div style="padding:10px 14px; background:var(--lf-warning-bg, #fef3c7); border:1px solid rgba(217,119,6,0.3); border-radius:var(--radius-sm, 6px); font-size:0.85rem; color:var(--lf-text, #1e293b); display:flex; align-items:center; gap:8px;">
             <span style="font-size:1.15rem;">⚠️</span>
             <div>
-              <b>Poste le plus chargé :</b> <span style="font-weight:700; color:var(--lf-warning, #d97706);">${mixResult.bottleneckNom}</span> à <b>${mixResult.bottleneckPercent}%</b> de sa capacité brute
+              <b>Poste le plus chargé :</b> <span style="font-weight:700; color:var(--lf-warning, #d97706);">${this._escapeHtml(mixResult.bottleneckNom)}</span> à <b>${mixResult.bottleneckPercent}%</b> de sa capacité brute
               ${mixResult.bottleneckPercent < 90 ? `<div style="font-size:0.78rem; margin-top:4px; opacity:0.85;">Démarrage à vide : montée en charge et vidange du flux avant fermeture des postes aval limitent le lot. Pour saturer le goulot, utiliser le mode « Régime Stabilisé ».</div>` : ''}
             </div>
           </div>
@@ -1728,7 +1838,7 @@ class App {
 
     // Jauges de charge des postes
     if (loadListEl) {
-      loadListEl.innerHTML = postes.map(p => {
+      const postesHtml = postes.map(p => {
         const info = mixResult.postesLoad[p.id] || { percent: 0, usedMinutes: 0, capacityMinutes: 0, emplacements: p.emplacements || 1 };
         let barColor = 'var(--lf-success, #16a34a)';
         if (info.percent >= 90) {
@@ -1739,7 +1849,7 @@ class App {
         return `
           <div style="padding:8px 12px; background:var(--lf-card, #ffffff); border:1px solid var(--lf-border, #e2e8f0); border-radius:var(--radius-sm, 6px);">
             <div style="display:flex; justify-content:space-between; font-size:0.82rem; margin-bottom:5px;">
-              <span style="font-weight:600; color:var(--text-primary);">${p.nom} <span style="font-size:0.75rem; color:var(--text-secondary); font-weight:normal;">(${info.emplacements} empl.)</span></span>
+              <span style="font-weight:600; color:var(--text-primary);">${this._escapeHtml(p.nom)} <span style="font-size:0.75rem; color:var(--text-secondary); font-weight:normal;">(${info.emplacements} empl.)</span></span>
               <span style="font-weight:700; color:${barColor};">${info.percent}% <span style="font-size:0.75rem; color:var(--text-secondary); font-weight:normal;">(${info.usedMinutes}/${info.capacityMinutes} min)</span></span>
             </div>
             <div style="height:7px; background:rgba(0,0,0,0.06); border-radius:4px; overflow:hidden;">
@@ -1748,6 +1858,35 @@ class App {
           </div>
         `;
       }).join('');
+
+      const resLoadEntries = mixResult.ressourcesLoad ? Object.values(mixResult.ressourcesLoad) : [];
+      const resLoadHtml = resLoadEntries.length > 0
+        ? `<div style="margin-top:6px; padding-top:8px; border-top:1px dashed var(--lf-border, #e2e8f0); font-size:0.78rem; font-weight:700; color:var(--text-secondary);">👤 Ressources partagées</div>` +
+          resLoadEntries.map(r => {
+            let barColor = 'var(--lf-success, #16a34a)';
+            if (r.percent >= 90) {
+              barColor = 'var(--lf-danger, #dc2626)';
+            } else if (r.percent >= 75) {
+              barColor = 'var(--lf-warning, #d97706)';
+            }
+            const postesStr = Array.isArray(r.postesNoms) && r.postesNoms.length > 0
+              ? r.postesNoms.map(n => this._escapeHtml(n)).join(' + ')
+              : '';
+            return `
+              <div style="padding:8px 12px; background:var(--lf-card, #ffffff); border:1px solid var(--lf-border, #e2e8f0); border-radius:var(--radius-sm, 6px);">
+                <div style="display:flex; justify-content:space-between; font-size:0.82rem; margin-bottom:5px;">
+                  <span style="font-weight:600; color:var(--text-primary);">👤 ${this._escapeHtml(r.nom)}${postesStr ? ` <span style="font-size:0.75rem; color:var(--text-secondary); font-weight:normal;">(${postesStr})</span>` : ''}</span>
+                  <span style="font-weight:700; color:${barColor};">${r.percent}% <span style="font-size:0.75rem; color:var(--text-secondary); font-weight:normal;">(${r.usedMinutes}/${r.capacityMinutes} min)</span></span>
+                </div>
+                <div style="height:7px; background:rgba(0,0,0,0.06); border-radius:4px; overflow:hidden;">
+                  <div style="width:${Math.min(100, r.percent)}%; height:100%; background:${barColor}; border-radius:4px; transition:width 0.3s ease;"></div>
+                </div>
+              </div>
+            `;
+          }).join('')
+        : '';
+
+      loadListEl.innerHTML = postesHtml + resLoadHtml;
     }
   }
 
