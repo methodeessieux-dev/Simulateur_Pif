@@ -121,6 +121,88 @@ function getActiveOpeningMinutes(makespan, openStartStr, openEndStr) {
   return getActiveMinutesBetween(0, makespan, openStart, openEnd);
 }
 
+function _normalizeRessource(raw) {
+  if (raw === null || raw === undefined) return null;
+  const val = String(raw).trim();
+  return val || null;
+}
+
+function _getPosteRessource(p) {
+  if (!p) return null;
+  const raw = Object.prototype.hasOwnProperty.call(p, 'ressourcePartagee')
+    ? p.ressourcePartagee
+    : p.ressource_partagee;
+  return _normalizeRessource(raw);
+}
+
+function _getPosteBounds(p) {
+  const rawStart = p ? p.openStart : undefined;
+  const rawEnd = p ? p.openEnd : undefined;
+  const openStart = Number.isInteger(rawStart)
+    ? rawStart
+    : parseTimeToMinutes(rawStart || '00:00');
+  const openEnd = Number.isInteger(rawEnd)
+    ? rawEnd
+    : parseTimeToMinutes(rawEnd || '23:59');
+  if (openEnd <= openStart || openEnd - openStart >= 1440) {
+    return [0, 1440];
+  }
+  return [openStart, openEnd];
+}
+
+function _mergeDailyIntervals(postesGroup) {
+  if (!postesGroup || postesGroup.length === 0) return [];
+  const intervals = postesGroup
+    .map(p => _getPosteBounds(p))
+    .sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+  const merged = [];
+  for (const [start, end] of intervals) {
+    if (merged.length === 0 || start > merged[merged.length - 1][1]) {
+      merged.push([start, end]);
+    } else {
+      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], end);
+    }
+  }
+  return merged;
+}
+
+function computeDailyUnionMinutes(postesGroup) {
+  return _mergeDailyIntervals(postesGroup).reduce((sum, [start, end]) => sum + (end - start), 0);
+}
+
+function getUnionActiveMinutes(makespan, postesGroup) {
+  if (!makespan || makespan <= 0 || !postesGroup || postesGroup.length === 0) return 0;
+  const merged = _mergeDailyIntervals(postesGroup);
+  const dailyUnion = merged.reduce((sum, [start, end]) => sum + (end - start), 0);
+  const totalMins = Math.trunc(makespan);
+  const fullDays = Math.floor(totalMins / 1440);
+  const rem = totalMins % 1440;
+  const partial = merged.reduce((sum, [start, end]) => sum + Math.max(0, Math.min(rem, end) - start), 0);
+  return fullDays * dailyUnion + partial;
+}
+
+function _isOpenAt(t, openStart, openEnd) {
+  if (openEnd <= openStart || openEnd - openStart >= 1440) {
+    return true;
+  }
+  const mod = ((Math.trunc(t) % 1440) + 1440) % 1440;
+  return openStart <= mod && mod < openEnd;
+}
+
+function _currentWindowEnd(t, openStart, openEnd) {
+  if (openEnd <= openStart || openEnd - openStart >= 1440) {
+    return null;
+  }
+  return Math.floor(Math.trunc(t) / 1440) * 1440 + openEnd;
+}
+
+function _compareCandidateScores(a, b) {
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
 function pyRound(val) {
   const n = +val;
   if (Number.isNaN(n) || !Number.isFinite(n)) return 0;
@@ -219,7 +301,9 @@ class Simulator {
 
     // 1. Initialiser l'état des postes
     const posteState = {};
-    (postes || []).forEach(p => {
+    const posteOrder = {};
+    const opGroups = {};
+    (postes || []).forEach((p, idx) => {
       const emplacements = Math.max(1, parseInt(p.emplacements || 1, 10) || 1);
       let openStart = parseTimeToMinutes(p.openStart || '00:00');
       let openEnd = parseTimeToMinutes(p.openEnd || '23:59');
@@ -236,9 +320,30 @@ class Simulator {
         capTampon = null;
       }
 
+      const resName = _getPosteRessource(p);
+      posteOrder[p.id] = idx;
+      if (resName !== null) {
+        if (!opGroups[resName]) {
+          opGroups[resName] = {
+            busy: false,
+            postesIds: [],
+            scheduledChecks: new Set()
+          };
+        }
+        opGroups[resName].postesIds.push(p.id);
+      }
+
       const slots = [];
       for (let i = 0; i < emplacements; i++) {
-        slots.push({ state: 'IDLE', task: null, axle: null, opIdx: null });
+        slots.push({
+          state: 'IDLE',
+          task: null,
+          axle: null,
+          opIdx: null,
+          remaining: 0,
+          tReady: 0,
+          tArrBuffer: null
+        });
       }
 
       posteState[p.id] = {
@@ -248,6 +353,7 @@ class Simulator {
         capaciteTampon: capTampon,
         openStart,
         openEnd,
+        ressourcePartagee: resName,
         slots,
         buffer: [],
         waitingOutside: []
@@ -321,7 +427,7 @@ class Simulator {
 
     // 4. File de priorité événementielle
     // { t, eventPrio, tier, seq, type, payload }
-    // eventPrio: 0 = FINISH_WORK, 1 = ARRIVE_AT_POSTE
+    // eventPrio: 0 = FINISH_WORK / STEP_WORK, 1 = ARRIVE_AT_POSTE, 2 = CHECK_OPERATOR
     // tier: 0 = preload, 1 = regular
     const heap = new MinHeap();
     let seqCounter = 0;
@@ -360,21 +466,36 @@ class Simulator {
       return pSt.buffer.length < pSt.capaciteTampon;
     }
 
-    function startWorkOnSlot(pSt, slotIdx, axle, opIdx, t, tArrBuffer = null) {
+    function scheduleCheck(resName, tCheck) {
+      const grp = opGroups[resName];
+      if (grp.scheduledChecks.has(tCheck)) return;
+      grp.scheduledChecks.add(tCheck);
+      seqCounter++;
+      heap.push({
+        t: tCheck,
+        eventPrio: 2,
+        tier: 0,
+        seq: seqCounter,
+        type: 'CHECK_OPERATOR',
+        payload: resName
+      });
+    }
+
+    function _clearSlot(slot) {
+      slot.state = 'IDLE';
+      slot.task = null;
+      slot.axle = null;
+      slot.opIdx = null;
+      slot.remaining = 0;
+      slot.tReady = 0;
+      slot.tArrBuffer = null;
+    }
+
+    function _createTask(pSt, slotIdx, axle, opIdx, startTime, endTime, attenteTampon, resName = null) {
       const ops = axle.operations;
       const op = ops[opIdx];
       const duree = parseInt(op.duree || 0, 10) || 0;
       const delai = parseInt(op.delai || 0, 10) || 0;
-      const startTime = addActiveMinutes(t, 0, pSt.openStart, pSt.openEnd);
-      const endTime = addActiveMinutes(startTime, duree, pSt.openStart, pSt.openEnd);
-
-      let attenteTampon = 0;
-      if (tArrBuffer !== null && tArrBuffer !== undefined) {
-        attenteTampon = getActiveMinutesBetween(
-          tArrBuffer, startTime, pSt.openStart, pSt.openEnd
-        );
-      }
-
       const cons = consById.get(axle.consistanceId) || {};
       const isPreload = !!axle.isPreload;
 
@@ -410,13 +531,52 @@ class Simulator {
       if (isPreload) {
         task.isPreload = true;
       }
+      if (resName !== null && resName !== undefined) {
+        task.workSegments = [];
+        task.ressourcePartagee = resName;
+      }
+      return task;
+    }
 
+    function startWorkOnSlot(pSt, slotIdx, axle, opIdx, t, tArrBuffer = null) {
+      const op = axle.operations[opIdx];
+      const duree = parseInt(op.duree || 0, 10) || 0;
+      const resName = pSt.ressourcePartagee;
+
+      if (resName !== null) {
+        pSt.slots[slotIdx] = {
+          state: 'WAITING_OPERATOR',
+          task: null,
+          axle,
+          opIdx,
+          remaining: duree,
+          tReady: t,
+          tArrBuffer
+        };
+        scheduleCheck(resName, t);
+        return;
+      }
+
+      const startTime = addActiveMinutes(t, 0, pSt.openStart, pSt.openEnd);
+      const endTime = addActiveMinutes(startTime, duree, pSt.openStart, pSt.openEnd);
+
+      let attenteTampon = 0;
+      if (tArrBuffer !== null && tArrBuffer !== undefined) {
+        attenteTampon = getActiveMinutesBetween(
+          tArrBuffer, startTime, pSt.openStart, pSt.openEnd
+        );
+      }
+
+      const task = _createTask(pSt, slotIdx, axle, opIdx, startTime, endTime, attenteTampon);
       tasks.push(task);
       pSt.slots[slotIdx] = {
         state: 'WORKING',
         task,
         axle,
-        opIdx
+        opIdx,
+        remaining: 0,
+        tReady: t,
+        tArrBuffer: null
       };
       seqCounter++;
       heap.push({
@@ -482,10 +642,7 @@ class Simulator {
           prevTask.blocageSegments = getActiveIntervalsBetween(
             prevTask.end, t, prevPSt.openStart, prevPSt.openEnd
           );
-          prevS.state = 'IDLE';
-          prevS.task = null;
-          prevS.axle = null;
-          prevS.opIdx = null;
+          _clearSlot(prevS);
           onSlotFreed(prevPSt, prevSIdx, t);
         }
 
@@ -507,6 +664,59 @@ class Simulator {
       }
     }
 
+    function completeOperationOnSlot(pSt, slot, sIdx, t) {
+      const task = slot.task;
+      const axle = slot.axle;
+      const opIdx = slot.opIdx;
+      const ops = axle.operations;
+
+      if (opIdx === ops.length - 1) {
+        // Dernière opération
+        task.departure = t;
+        task.blocage = 0;
+        task.blocageSegments = [];
+        _clearSlot(slot);
+        onSlotFreed(pSt, sIdx, t);
+      } else {
+        const nextOp = ops[opIdx + 1];
+        const nextPSt = posteState[nextOp.posteId];
+        const delai = parseInt(nextOp.delai || 0, 10) || 0;
+
+        // Peut-il être admis sur nextPSt immédiatement ?
+        if (nextPSt.waitingOutside.length === 0 && canAdmitOutside(nextPSt)) {
+          task.departure = t;
+          task.blocage = 0;
+          task.blocageSegments = [];
+          _clearSlot(slot);
+          onSlotFreed(pSt, sIdx, t);
+
+          if (delai > 0) {
+            seqCounter++;
+            const tierAxle = axle.isPreload ? 0 : 1;
+            heap.push({
+              t: t + delai,
+              eventPrio: 1,
+              tier: tierAxle,
+              seq: seqCounter,
+              type: 'ARRIVE_AT_POSTE',
+              payload: { axle, opIdx: opIdx + 1 }
+            });
+          } else {
+            admitAxleDirectly(nextPSt, axle, opIdx + 1, t);
+          }
+        } else {
+          // Bloqué sur le slot courant
+          slot.state = 'BLOCKED';
+          nextPSt.waitingOutside.push({
+            axle,
+            opIdx: opIdx + 1,
+            prevPosteId: pSt.id,
+            prevSlotIdx: sIdx
+          });
+        }
+      }
+    }
+
     // 5. Boucle principale événementielle
     while (heap.size() > 0) {
       const evt = heap.pop();
@@ -519,62 +729,31 @@ class Simulator {
         if (slot.state !== 'WORKING') {
           continue;
         }
+        completeOperationOnSlot(pSt, slot, sIdx, t);
+      } else if (evt.type === 'STEP_WORK') {
+        const { posteId: pId, slotIdx: sIdx, segStart, remAfter } = evt.payload;
+        const pSt = posteState[pId];
+        const slot = pSt.slots[sIdx];
+        if (slot.state !== 'WORKING') {
+          continue;
+        }
 
+        const resName = pSt.ressourcePartagee;
         const task = slot.task;
-        const axle = slot.axle;
-        const opIdx = slot.opIdx;
-        const ops = axle.operations;
+        task.workSegments.push([segStart, t]);
+        task.end = t;
+        opGroups[resName].busy = false;
 
-        if (opIdx === ops.length - 1) {
-          // Dernière opération
-          task.departure = t;
-          task.blocage = 0;
-          task.blocageSegments = [];
-          slot.state = 'IDLE';
-          slot.task = null;
-          slot.axle = null;
-          slot.opIdx = null;
-          onSlotFreed(pSt, sIdx, t);
+        if (remAfter > 0) {
+          slot.state = 'WAITING_OPERATOR';
+          slot.remaining = remAfter;
+          slot.tReady = t;
+          scheduleCheck(resName, t);
+          const nextOpen = addActiveMinutes(t, 0, pSt.openStart, pSt.openEnd);
+          scheduleCheck(resName, nextOpen);
         } else {
-          const nextOp = ops[opIdx + 1];
-          const nextPSt = posteState[nextOp.posteId];
-          const delai = parseInt(nextOp.delai || 0, 10) || 0;
-
-          // Peut-il être admis sur nextPSt immédiatement ?
-          if (nextPSt.waitingOutside.length === 0 && canAdmitOutside(nextPSt)) {
-            task.departure = t;
-            task.blocage = 0;
-            task.blocageSegments = [];
-            slot.state = 'IDLE';
-            slot.task = null;
-            slot.axle = null;
-            slot.opIdx = null;
-            onSlotFreed(pSt, sIdx, t);
-
-            if (delai > 0) {
-              seqCounter++;
-              const tierAxle = axle.isPreload ? 0 : 1;
-              heap.push({
-                t: t + delai,
-                eventPrio: 1,
-                tier: tierAxle,
-                seq: seqCounter,
-                type: 'ARRIVE_AT_POSTE',
-                payload: { axle, opIdx: opIdx + 1 }
-              });
-            } else {
-              admitAxleDirectly(nextPSt, axle, opIdx + 1, t);
-            }
-          } else {
-            // Bloqué sur le slot courant
-            slot.state = 'BLOCKED';
-            nextPSt.waitingOutside.push({
-              axle,
-              opIdx: opIdx + 1,
-              prevPosteId: pSt.id,
-              prevSlotIdx: sIdx
-            });
-          }
+          completeOperationOnSlot(pSt, slot, sIdx, t);
+          scheduleCheck(resName, t);
         }
       } else if (evt.type === 'ARRIVE_AT_POSTE') {
         const { axle, opIdx } = evt.payload;
@@ -591,6 +770,128 @@ class Simulator {
             prevSlotIdx: null
           });
         }
+      } else if (evt.type === 'CHECK_OPERATOR') {
+        const resName = evt.payload;
+        const grp = opGroups[resName];
+        grp.scheduledChecks.delete(t);
+        if (grp.busy) {
+          continue;
+        }
+
+        const waitingCandidates = [];
+        for (const pid of grp.postesIds) {
+          const candPSt = posteState[pid];
+          for (let sIdx = 0; sIdx < candPSt.slots.length; sIdx++) {
+            const candSlot = candPSt.slots[sIdx];
+            if (candSlot.state === 'WAITING_OPERATOR') {
+              waitingCandidates.push({ candPSt, sIdx, candSlot });
+            }
+          }
+        }
+
+        if (waitingCandidates.length === 0) {
+          continue;
+        }
+
+        const openCandidates = waitingCandidates.filter(({ candPSt }) =>
+          _isOpenAt(t, candPSt.openStart, candPSt.openEnd)
+        );
+
+        if (openCandidates.length === 0) {
+          let tNext = Infinity;
+          for (const { candPSt } of waitingCandidates) {
+            const candidateOpen = addActiveMinutes(t, 0, candPSt.openStart, candPSt.openEnd);
+            if (candidateOpen < tNext) tNext = candidateOpen;
+          }
+          scheduleCheck(resName, tNext);
+          continue;
+        }
+
+        let best = null;
+        let bestScore = null;
+        for (const cand of openCandidates) {
+          const { candPSt, sIdx, candSlot } = cand;
+          const unblocksUpstream = candPSt.waitingOutside.some(
+            w => w.prevPosteId !== null && w.prevPosteId !== undefined
+          ) ? 1 : 0;
+
+          let feedsIdleDownstream = 0;
+          const candOps = candSlot.axle.operations;
+          const candOpIdx = candSlot.opIdx;
+          if (candOpIdx + 1 < candOps.length) {
+            const nextPid = candOps[candOpIdx + 1].posteId;
+            const nextPSt = posteState[nextPid];
+            if (
+              nextPSt.slots.some(s => s.state === 'IDLE') &&
+              nextPSt.buffer.length === 0 &&
+              nextPSt.waitingOutside.length === 0
+            ) {
+              feedsIdleDownstream = 1;
+            }
+          }
+
+          const score = [
+            unblocksUpstream,
+            feedsIdleDownstream,
+            posteOrder[candPSt.id],
+            -candSlot.tReady,
+            -sIdx
+          ];
+          if (bestScore === null || _compareCandidateScores(score, bestScore) > 0) {
+            best = cand;
+            bestScore = score;
+          }
+        }
+
+        const { candPSt: bestPSt, sIdx: bestSIdx, candSlot: bestSlot } = best;
+        grp.busy = true;
+        bestSlot.state = 'WORKING';
+
+        if (bestSlot.task === null) {
+          const tArrBuf = bestSlot.tArrBuffer;
+          const attenteTampon = (tArrBuf !== null && tArrBuf !== undefined)
+            ? getActiveMinutesBetween(tArrBuf, t, bestPSt.openStart, bestPSt.openEnd)
+            : 0;
+          const task = _createTask(
+            bestPSt,
+            bestSIdx,
+            bestSlot.axle,
+            bestSlot.opIdx,
+            t,
+            t,
+            attenteTampon,
+            resName
+          );
+          tasks.push(task);
+          bestSlot.task = task;
+        }
+
+        const rem = bestSlot.remaining;
+        const wEnd = _currentWindowEnd(t, bestPSt.openStart, bestPSt.openEnd);
+        let segEnd;
+        let remAfter;
+        if (wEnd === null || t + rem <= wEnd) {
+          segEnd = t + rem;
+          remAfter = 0;
+        } else {
+          segEnd = wEnd;
+          remAfter = rem - (wEnd - t);
+        }
+
+        seqCounter++;
+        heap.push({
+          t: segEnd,
+          eventPrio: 0,
+          tier: 0,
+          seq: seqCounter,
+          type: 'STEP_WORK',
+          payload: {
+            posteId: bestPSt.id,
+            slotIdx: bestSIdx,
+            segStart: t,
+            remAfter
+          }
+        });
       }
     }
 
@@ -609,24 +910,50 @@ class Simulator {
 
     // Taux d'occupation par poste
     const occupationByPoste = {};
+    const ressourcesGroups = {};
     (postes || []).forEach(p => {
       const posteTasks = tasks.filter(t => t.posteId === p.id);
       const totalWork = posteTasks.reduce((s, t) => s + t.duree, 0);
       const totalBlocage = posteTasks.reduce((s, t) => s + (t.blocage || 0), 0);
-      const emplacements = Math.max(1, parseInt(p.emplacements || 1, 10));
+      const emplacements = Math.max(1, parseInt(p.emplacements || 1, 10) || 1);
       const activeMins = getActiveOpeningMinutes(makespan, p.openStart, p.openEnd);
       const capacity = emplacements * activeMins;
       const taux = capacity > 0 ? pyRound((totalWork / capacity) * 100) : 0;
       const tauxBlocage = capacity > 0 ? pyRound((totalBlocage / capacity) * 100) : 0;
+      const resName = _getPosteRessource(p);
       occupationByPoste[p.id] = {
         nom: p.nom,
         taux,
         dureeUsinage: totalWork,
         dureeBlocage: totalBlocage,
         tauxBlocage: tauxBlocage,
-        capaciteMinutes: capacity
+        capaciteMinutes: capacity,
+        ressourcePartagee: resName
       };
+      if (resName !== null) {
+        if (!ressourcesGroups[resName]) {
+          ressourcesGroups[resName] = [];
+        }
+        ressourcesGroups[resName].push(p);
+      }
     });
+
+    const occupationByRessource = {};
+    for (const [resName, groupPostes] of Object.entries(ressourcesGroups)) {
+      const groupIds = new Set(groupPostes.map(p => p.id));
+      const totalWork = tasks
+        .filter(t => groupIds.has(t.posteId))
+        .reduce((s, t) => s + t.duree, 0);
+      const cap = getUnionActiveMinutes(makespan, groupPostes);
+      const taux = cap > 0 ? pyRound((totalWork / cap) * 100) : 0;
+      occupationByRessource[resName] = {
+        nom: resName,
+        postes: groupPostes.map(p => p.nom),
+        dureeUsinage: totalWork,
+        capaciteMinutes: cap,
+        taux
+      };
+    }
 
     const waitByEssieu = {};
     tasks.forEach(t => {
@@ -655,6 +982,7 @@ class Simulator {
       totalBlocage,
       avgBlocage,
       occupationByPoste,
+      occupationByRessource,
       totalOccupation
     };
   }
@@ -665,6 +993,8 @@ if (typeof window !== 'undefined') {
   window.getActiveOpeningMinutes = getActiveOpeningMinutes;
   window.getActiveMinutesBetween = getActiveMinutesBetween;
   window.getActiveIntervalsBetween = getActiveIntervalsBetween;
+  window.computeDailyUnionMinutes = computeDailyUnionMinutes;
+  window.getUnionActiveMinutes = getUnionActiveMinutes;
 }
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -673,6 +1003,8 @@ if (typeof module !== 'undefined' && module.exports) {
     addActiveMinutes,
     getActiveOpeningMinutes,
     getActiveMinutesBetween,
-    getActiveIntervalsBetween
+    getActiveIntervalsBetween,
+    computeDailyUnionMinutes,
+    getUnionActiveMinutes
   };
 }

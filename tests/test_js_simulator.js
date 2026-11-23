@@ -1,4 +1,5 @@
 const assert = require('assert');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const {
@@ -7,11 +8,472 @@ const {
   addActiveMinutes,
   getActiveOpeningMinutes,
   getActiveMinutesBetween,
-  getActiveIntervalsBetween
+  getActiveIntervalsBetween,
+  computeDailyUnionMinutes,
+  getUnionActiveMinutes
 } = require('../js/simulator.js');
 const { Optimizer } = require('../js/optimizer.js');
 const { defaultConfig, ConfigManager } = require('../js/config.js');
 const { IdealMixOptimizer } = require('../js/idealmix.js');
+
+function runSharedResourceTests() {
+  const sim = new Simulator();
+
+  console.log('--- SHARED TEST 1: two_postes_no_overlap ---');
+  {
+    const postes = [
+      { id: 'p1', nom: 'P1', emplacements: 1, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' },
+      { id: 'p2', nom: 'P2', emplacements: 1, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' }
+    ];
+    const consistances = [
+      {
+        id: 'c1',
+        nom: 'C1',
+        operations: [
+          { id: 'o1', posteId: 'p1', nom: 'O1', duree: 10, delai: 0 },
+          { id: 'o2', posteId: 'p2', nom: 'O2', duree: 15, delai: 0 }
+        ]
+      }
+    ];
+    const essieux = [
+      { id: 'e1', nom: 'E1', consistanceId: 'c1', arrivalTime: 0 },
+      { id: 'e2', nom: 'E2', consistanceId: 'c1', arrivalTime: 0 }
+    ];
+
+    const res = sim.simulate(essieux, postes, consistances);
+    assert.strictEqual(res.makespan, 50);
+
+    const sortedTasks = res.tasks.slice().sort((a, b) => (a.start - b.start) || (a.end - b.end));
+    for (let i = 0; i < sortedTasks.length - 1; i++) {
+      assert(sortedTasks[i].end <= sortedTasks[i + 1].start, 'Tasks sharing Op1 must not overlap');
+    }
+
+    assert.strictEqual(res.stats.occupationByPoste.p1.ressourcePartagee, 'Op1');
+    assert(res.stats.occupationByRessource && res.stats.occupationByRessource.Op1, 'occupationByRessource.Op1 must exist');
+    const op1Stats = res.stats.occupationByRessource.Op1;
+    assert.strictEqual(op1Stats.nom, 'Op1');
+    assert.deepStrictEqual(op1Stats.postes, ['P1', 'P2']);
+    assert.strictEqual(op1Stats.dureeUsinage, 50);
+    assert.strictEqual(op1Stats.capaciteMinutes, 50);
+    assert.strictEqual(op1Stats.taux, 100);
+  }
+  console.log('SHARED TEST 1 PASSED !');
+
+  console.log('--- SHARED TEST 2: single_poste_multi_slots ---');
+  {
+    const postes = [
+      { id: 'p1', nom: 'P1', emplacements: 2, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' }
+    ];
+    const consistances = [
+      {
+        id: 'c1',
+        nom: 'C1',
+        operations: [
+          { id: 'o1', posteId: 'p1', nom: 'O1', duree: 20, delai: 0 }
+        ]
+      }
+    ];
+    const essieux = [
+      { id: 'e1', nom: 'E1', consistanceId: 'c1', arrivalTime: 0 },
+      { id: 'e2', nom: 'E2', consistanceId: 'c1', arrivalTime: 0 }
+    ];
+
+    const res = sim.simulate(essieux, postes, consistances);
+    assert.strictEqual(res.makespan, 40);
+
+    const tasksSorted = res.tasks.slice().sort((a, b) => a.start - b.start);
+    assert.strictEqual(tasksSorted.length, 2);
+    assert.strictEqual(tasksSorted[0].slotIdx, 0);
+    assert.strictEqual(tasksSorted[0].start, 0);
+    assert.strictEqual(tasksSorted[0].end, 20);
+    assert.strictEqual(tasksSorted[1].slotIdx, 1);
+    assert.strictEqual(tasksSorted[1].start, 20);
+    assert.strictEqual(tasksSorted[1].end, 40);
+    assert.deepStrictEqual(tasksSorted[1].workSegments, [[20, 40]]);
+    assert.strictEqual(res.stats.occupationByPoste.p1.taux, 50);
+    assert.strictEqual(res.stats.occupationByRessource.Op1.taux, 100);
+  }
+  console.log('SHARED TEST 2 PASSED !');
+
+  console.log('--- SHARED TEST 3: different_hours_switch_and_resume ---');
+  {
+    const postes = [
+      { id: 'p1', nom: 'P1', emplacements: 1, openStart: '06:00', openEnd: '06:20', ressourcePartagee: 'Op1' },
+      { id: 'p2', nom: 'P2', emplacements: 1, openStart: '06:20', openEnd: '07:00', ressourcePartagee: 'Op1' }
+    ];
+    const consistances = [
+      {
+        id: 'c1',
+        nom: 'C1',
+        operations: [{ id: 'o1', posteId: 'p1', nom: 'O1', duree: 30, delai: 0 }]
+      },
+      {
+        id: 'c2',
+        nom: 'C2',
+        operations: [{ id: 'o2', posteId: 'p2', nom: 'O2', duree: 20, delai: 0 }]
+      }
+    ];
+    const essieux = [
+      { id: 'e1', nom: 'E1', consistanceId: 'c1', arrivalTime: 360 },
+      { id: 'e2', nom: 'E2', consistanceId: 'c2', arrivalTime: 380 }
+    ];
+
+    const res = sim.simulate(essieux, postes, consistances);
+    const tE1 = res.tasks.find(t => t.essieuxId === 'e1');
+    const tE2 = res.tasks.find(t => t.essieuxId === 'e2');
+
+    assert.strictEqual(tE1.start, 360);
+    assert.strictEqual(tE1.end, 1810);
+    assert.strictEqual(tE1.departure, 1810);
+    assert.strictEqual(tE1.duree, 30);
+    assert.deepStrictEqual(tE1.workSegments, [[360, 380], [1800, 1810]]);
+    assert.strictEqual(tE1.ressourcePartagee, 'Op1');
+
+    assert.strictEqual(tE2.start, 380);
+    assert.strictEqual(tE2.end, 400);
+    assert.deepStrictEqual(tE2.workSegments, [[380, 400]]);
+    assert.strictEqual(res.makespan, 1810);
+
+    assert.strictEqual(computeDailyUnionMinutes(postes), 60);
+    assert.strictEqual(getUnionActiveMinutes(1810, postes), 70);
+    assert.strictEqual(res.stats.occupationByRessource.Op1.capaciteMinutes, 70);
+  }
+  console.log('SHARED TEST 3 PASSED !');
+
+  console.log('--- SHARED TEST 4: closed_poste_does_not_block_open_poste ---');
+  {
+    const postes = [
+      { id: 'p1', nom: 'P1', emplacements: 1, openStart: '08:00', openEnd: '12:00', ressourcePartagee: 'Op1' },
+      { id: 'p2', nom: 'P2', emplacements: 1, openStart: '06:00', openEnd: '12:00', ressourcePartagee: 'Op1' }
+    ];
+    const consistances = [
+      {
+        id: 'c1',
+        nom: 'C1',
+        operations: [{ id: 'o1', posteId: 'p1', nom: 'O1', duree: 20, delai: 0 }]
+      },
+      {
+        id: 'c2',
+        nom: 'C2',
+        operations: [{ id: 'o2', posteId: 'p2', nom: 'O2', duree: 140, delai: 0 }]
+      }
+    ];
+    const essieux = [
+      { id: 'e1', nom: 'E1', consistanceId: 'c1', arrivalTime: 360 },
+      { id: 'e2', nom: 'E2', consistanceId: 'c2', arrivalTime: 360 }
+    ];
+
+    const res = sim.simulate(essieux, postes, consistances);
+    const tE1 = res.tasks.find(t => t.essieuxId === 'e1');
+    const tE2 = res.tasks.find(t => t.essieuxId === 'e2');
+
+    assert.strictEqual(tE2.start, 360);
+    assert.strictEqual(tE2.end, 500);
+    assert.deepStrictEqual(tE2.workSegments, [[360, 500]]);
+    assert.strictEqual(tE1.start, 500);
+    assert.strictEqual(tE1.end, 520);
+    assert.deepStrictEqual(tE1.workSegments, [[500, 520]]);
+    assert.strictEqual(res.makespan, 520);
+    assert(res.stats.occupationByRessource.Op1, 'Op1 stats must exist');
+  }
+  console.log('SHARED TEST 4 PASSED !');
+
+  console.log('--- SHARED TEST 5: arbitration_unblocks_downstream ---');
+  {
+    // Cas A (unblocks_upstream)
+    const postesA = [
+      { id: 'p1', nom: 'P1', emplacements: 2, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' },
+      { id: 'p2', nom: 'P2', emplacements: 1, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59' },
+      { id: 'p3', nom: 'P3', emplacements: 1, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' },
+      { id: 'p4', nom: 'P4', emplacements: 1, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59' }
+    ];
+    const consA = [
+      { id: 'c_busy', nom: 'Busy', operations: [{ id: 'o1', posteId: 'p1', nom: 'O1', duree: 20, delai: 0 }] },
+      {
+        id: 'c_p1_p4',
+        nom: 'P1P4',
+        operations: [
+          { id: 'o2', posteId: 'p1', nom: 'O2', duree: 10, delai: 0 },
+          { id: 'o3', posteId: 'p4', nom: 'O3', duree: 10, delai: 0 }
+        ]
+      },
+      { id: 'c_p3', nom: 'P3Only', operations: [{ id: 'o4', posteId: 'p3', nom: 'O4', duree: 10, delai: 0 }] },
+      {
+        id: 'c_p2_p3',
+        nom: 'P2P3',
+        operations: [
+          { id: 'o5', posteId: 'p2', nom: 'O5', duree: 5, delai: 0 },
+          { id: 'o6', posteId: 'p3', nom: 'O6', duree: 10, delai: 0 }
+        ]
+      }
+    ];
+    const essieuxA = [
+      { id: 'e_busy', nom: 'EB', consistanceId: 'c_busy', arrivalTime: 0 },
+      { id: 'e_p1', nom: 'EP1', consistanceId: 'c_p1_p4', arrivalTime: 2 },
+      { id: 'e_p3', nom: 'EP3', consistanceId: 'c_p3', arrivalTime: 5 },
+      { id: 'e_p2', nom: 'EP2', consistanceId: 'c_p2_p3', arrivalTime: 5 }
+    ];
+    const resA = sim.simulate(essieuxA, postesA, consA);
+    const tEp3 = resA.tasks.find(t => t.essieuxId === 'e_p3' && t.posteId === 'p3');
+    const tEp1 = resA.tasks.find(t => t.essieuxId === 'e_p1' && t.posteId === 'p1');
+    const tEp2 = resA.tasks.find(t => t.essieuxId === 'e_p2' && t.posteId === 'p2');
+    assert.strictEqual(tEp3.start, 20);
+    assert.strictEqual(tEp2.departure, 30);
+    assert.strictEqual(tEp1.start, 30);
+
+    // Cas B1 (feeds_idle_downstream)
+    const postesB1 = [
+      { id: 'p3', nom: 'P3', emplacements: 1, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' },
+      { id: 'p4', nom: 'P4', emplacements: 1, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59' },
+      { id: 'p1', nom: 'P1', emplacements: 2, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' }
+    ];
+    const consB1 = [
+      { id: 'c_busy', nom: 'Busy', operations: [{ id: 'o1', posteId: 'p1', nom: 'O1', duree: 20, delai: 0 }] },
+      { id: 'c_p1', nom: 'P1', operations: [{ id: 'o2', posteId: 'p1', nom: 'O2', duree: 10, delai: 0 }] },
+      {
+        id: 'c_p3_p4',
+        nom: 'P3P4',
+        operations: [
+          { id: 'o3', posteId: 'p3', nom: 'O3', duree: 10, delai: 0 },
+          { id: 'o4', posteId: 'p4', nom: 'O4', duree: 10, delai: 0 }
+        ]
+      }
+    ];
+    const essieuxB1 = [
+      { id: 'e_busy', nom: 'EB', consistanceId: 'c_busy', arrivalTime: 0 },
+      { id: 'e_p1', nom: 'EP1', consistanceId: 'c_p1', arrivalTime: 2 },
+      { id: 'e_p3', nom: 'EP3', consistanceId: 'c_p3_p4', arrivalTime: 5 }
+    ];
+    const resB1 = sim.simulate(essieuxB1, postesB1, consB1);
+    const tB1P3 = resB1.tasks.find(t => t.essieuxId === 'e_p3' && t.posteId === 'p3');
+    const tB1P1 = resB1.tasks.find(t => t.essieuxId === 'e_p1' && t.posteId === 'p1');
+    assert.strictEqual(tB1P3.start, 20);
+    assert.strictEqual(tB1P1.start, 30);
+
+    // Cas B2 (poste_order_desc)
+    const postesB2 = [
+      { id: 'p1', nom: 'P1', emplacements: 2, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' },
+      { id: 'p3', nom: 'P3', emplacements: 1, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' }
+    ];
+    const consB2 = [
+      { id: 'c_busy', nom: 'Busy', operations: [{ id: 'o1', posteId: 'p1', nom: 'O1', duree: 20, delai: 0 }] },
+      { id: 'c_p1', nom: 'P1', operations: [{ id: 'o2', posteId: 'p1', nom: 'O2', duree: 10, delai: 0 }] },
+      { id: 'c_p3', nom: 'P3', operations: [{ id: 'o3', posteId: 'p3', nom: 'O3', duree: 10, delai: 0 }] }
+    ];
+    const essieuxB2 = [
+      { id: 'e_busy', nom: 'EB', consistanceId: 'c_busy', arrivalTime: 0 },
+      { id: 'e_p1', nom: 'EP1', consistanceId: 'c_p1', arrivalTime: 2 },
+      { id: 'e_p3', nom: 'EP3', consistanceId: 'c_p3', arrivalTime: 5 }
+    ];
+    const resB2 = sim.simulate(essieuxB2, postesB2, consB2);
+    const tB2P3 = resB2.tasks.find(t => t.essieuxId === 'e_p3' && t.posteId === 'p3');
+    const tB2P1 = resB2.tasks.find(t => t.essieuxId === 'e_p1' && t.posteId === 'p1');
+    assert.strictEqual(tB2P3.start, 20);
+    assert.strictEqual(tB2P1.start, 30);
+  }
+  console.log('SHARED TEST 5 PASSED !');
+
+  console.log('--- SHARED TEST 6: Python <-> JS parity ---');
+  {
+    const parityScenarios = [
+      {
+        name: 'mixed_shared_dedicated_preloads_buffers_delays',
+        postes: [
+          { id: 'p1', nom: 'Démontage', emplacements: 2, capaciteTampon: 0, openStart: '06:00', openEnd: '14:00', ressourcePartagee: ' OpA ' },
+          { id: 'p2', nom: 'Contrôle', emplacements: 1, capaciteTampon: 1, openStart: '06:00', openEnd: '12:00' },
+          { id: 'p3', nom: 'Usinage', emplacements: 1, capaciteTampon: 0, openStart: '07:00', openEnd: '13:00', ressource_partagee: 'OpA' },
+          { id: 'p4', nom: 'Finition', emplacements: 2, capaciteTampon: 2, openStart: '08:00', openEnd: '16:00', ressourcePartagee: 'OpB' }
+        ],
+        consistances: [
+          {
+            id: 'c1',
+            nom: 'TypeA',
+            couleur: '#112233',
+            operations: [
+              { id: 'o1', posteId: 'p1', nom: 'O1', duree: 35, delai: 0 },
+              { id: 'o2', posteId: 'p2', nom: 'O2', duree: 50, delai: 5 },
+              { id: 'o3', posteId: 'p3', nom: 'O3', duree: 45, delai: 0 },
+              { id: 'o4', posteId: 'p4', nom: 'O4', duree: 30, delai: 10 }
+            ]
+          },
+          {
+            id: 'c2',
+            nom: 'TypeB',
+            couleur: '#445566',
+            operations: [
+              { id: 'o5', posteId: 'p1', nom: 'O5', duree: 25, delai: 10 },
+              { id: 'o6', posteId: 'p3', nom: 'O6', duree: 60, delai: 0 },
+              { id: 'o7', posteId: 'p4', nom: 'O7', duree: 40, delai: 0 }
+            ]
+          }
+        ],
+        essieux: [
+          { id: 'e1', nom: 'E1', consistanceId: 'c1', arrivalTime: 360 },
+          { id: 'e2', nom: 'E2', consistanceId: 'c2', arrivalTime: 370 },
+          { id: 'e3', nom: 'E3', consistanceId: 'c1', arrivalTime: 700 },
+          { id: 'e4', nom: 'E4', consistanceId: 'c2', arrivalTime: 720 }
+        ],
+        preloads: {
+          p3: { c1: 1 },
+          p1: { c2: 1 }
+        }
+      },
+      {
+        name: 'switch_and_overnight_resume',
+        postes: [
+          { id: 'p1', nom: 'P1', emplacements: 1, capaciteTampon: 0, openStart: '06:00', openEnd: '06:20', ressourcePartagee: 'Op1' },
+          { id: 'p2', nom: 'P2', emplacements: 1, capaciteTampon: 0, openStart: '06:20', openEnd: '07:00', ressourcePartagee: 'Op1' },
+          { id: 'p3', nom: 'P3', emplacements: 1, capaciteTampon: 0, openStart: '06:00', openEnd: '12:00', ressourcePartagee: '   ' }
+        ],
+        consistances: [
+          {
+            id: 'c1',
+            nom: 'C1',
+            operations: [
+              { id: 'o1', posteId: 'p1', nom: 'O1', duree: 30, delai: 0 },
+              { id: 'o2', posteId: 'p3', nom: 'O3', duree: 15, delai: 0 }
+            ]
+          },
+          {
+            id: 'c2',
+            nom: 'C2',
+            operations: [{ id: 'o3', posteId: 'p2', nom: 'O2', duree: 20, delai: 0 }]
+          }
+        ],
+        essieux: [
+          { id: 'e1', nom: 'E1', consistanceId: 'c1', arrivalTime: 360 },
+          { id: 'e2', nom: 'E2', consistanceId: 'c2', arrivalTime: 380 }
+        ],
+        preloads: {}
+      },
+      {
+        name: 'arbitration_unblocks_and_downstream',
+        postes: [
+          { id: 'p1', nom: 'P1', emplacements: 2, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' },
+          { id: 'p2', nom: 'P2', emplacements: 1, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59' },
+          { id: 'p3', nom: 'P3', emplacements: 1, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59', ressourcePartagee: 'Op1' },
+          { id: 'p4', nom: 'P4', emplacements: 1, capaciteTampon: 0, openStart: '00:00', openEnd: '23:59' }
+        ],
+        consistances: [
+          { id: 'c_busy', nom: 'Busy', operations: [{ id: 'o1', posteId: 'p1', nom: 'O1', duree: 20, delai: 0 }] },
+          {
+            id: 'c_p1_p4',
+            nom: 'P1P4',
+            operations: [
+              { id: 'o2', posteId: 'p1', nom: 'O2', duree: 10, delai: 0 },
+              { id: 'o3', posteId: 'p4', nom: 'O3', duree: 10, delai: 0 }
+            ]
+          },
+          { id: 'c_p3', nom: 'P3Only', operations: [{ id: 'o4', posteId: 'p3', nom: 'O4', duree: 10, delai: 0 }] },
+          {
+            id: 'c_p2_p3',
+            nom: 'P2P3',
+            operations: [
+              { id: 'o5', posteId: 'p2', nom: 'O5', duree: 5, delai: 0 },
+              { id: 'o6', posteId: 'p3', nom: 'O6', duree: 10, delai: 0 }
+            ]
+          }
+        ],
+        essieux: [
+          { id: 'e_busy', nom: 'EB', consistanceId: 'c_busy', arrivalTime: 0 },
+          { id: 'e_p1', nom: 'EP1', consistanceId: 'c_p1_p4', arrivalTime: 2 },
+          { id: 'e_p3', nom: 'EP3', consistanceId: 'c_p3', arrivalTime: 5 },
+          { id: 'e_p2', nom: 'EP2', consistanceId: 'c_p2_p3', arrivalTime: 5 }
+        ],
+        preloads: {}
+      }
+    ];
+
+    const pyCode = [
+      'import json, sys',
+      'from backend.simulator import simulator, compute_daily_union_minutes, get_union_active_minutes',
+      'scenarios = json.load(sys.stdin)',
+      'out = []',
+      'for sc in scenarios:',
+      '    res = simulator.simulate(sc["essieux"], sc["postes"], sc["consistances"], sc["preloads"])',
+      '    res["dailyUnion"] = compute_daily_union_minutes(sc["postes"])',
+      '    res["unionActive"] = get_union_active_minutes(res["makespan"], sc["postes"])',
+      '    out.append(res)',
+      'print(json.dumps(out))'
+    ].join('\n');
+
+    const pyStdout = execFileSync('python', ['-c', pyCode], {
+      input: JSON.stringify(parityScenarios),
+      encoding: 'utf8',
+      cwd: path.join(__dirname, '..')
+    });
+    const pyResults = JSON.parse(pyStdout);
+
+    assert.strictEqual(pyResults.length, parityScenarios.length);
+
+    parityScenarios.forEach((sc, idx) => {
+      const jsRes = sim.simulate(sc.essieux, sc.postes, sc.consistances, sc.preloads);
+      const pyRes = pyResults[idx];
+
+      assert.strictEqual(jsRes.makespan, pyRes.makespan, `[${sc.name}] makespan mismatch`);
+      assert.strictEqual(
+        computeDailyUnionMinutes(sc.postes),
+        pyRes.dailyUnion,
+        `[${sc.name}] computeDailyUnionMinutes mismatch`
+      );
+      assert.strictEqual(
+        getUnionActiveMinutes(jsRes.makespan, sc.postes),
+        pyRes.unionActive,
+        `[${sc.name}] getUnionActiveMinutes mismatch`
+      );
+
+      assert.strictEqual(jsRes.tasks.length, pyRes.tasks.length, `[${sc.name}] tasks length mismatch`);
+
+      const sortTasks = (arr) => arr.slice().sort((a, b) =>
+        a.essieuxId.localeCompare(b.essieuxId) ||
+        a.posteId.localeCompare(b.posteId) ||
+        a.start - b.start ||
+        a.slotIdx - b.slotIdx
+      );
+
+      const jsTasks = sortTasks(jsRes.tasks);
+      const pyTasks = sortTasks(pyRes.tasks);
+
+      for (let i = 0; i < jsTasks.length; i++) {
+        const jt = jsTasks[i];
+        const pt = pyTasks[i];
+        assert.strictEqual(jt.essieuxId, pt.essieuxId, `[${sc.name}] task[${i}].essieuxId`);
+        assert.strictEqual(jt.posteId, pt.posteId, `[${sc.name}] task[${i}].posteId`);
+        assert.strictEqual(jt.slotIdx, pt.slotIdx, `[${sc.name}] task[${i}].slotIdx`);
+        assert.strictEqual(jt.start, pt.start, `[${sc.name}] task[${i}].start`);
+        assert.strictEqual(jt.end, pt.end, `[${sc.name}] task[${i}].end`);
+        assert.strictEqual(jt.departure, pt.departure, `[${sc.name}] task[${i}].departure`);
+        assert.strictEqual(jt.blocage, pt.blocage, `[${sc.name}] task[${i}].blocage`);
+        assert.deepStrictEqual(jt.blocageSegments, pt.blocageSegments, `[${sc.name}] task[${i}].blocageSegments`);
+        assert.strictEqual(jt.attenteTampon, pt.attenteTampon, `[${sc.name}] task[${i}].attenteTampon`);
+        assert.deepStrictEqual(jt.workSegments, pt.workSegments, `[${sc.name}] task[${i}].workSegments`);
+        assert.strictEqual(jt.ressourcePartagee, pt.ressourcePartagee, `[${sc.name}] task[${i}].ressourcePartagee`);
+      }
+
+      assert.deepStrictEqual(
+        jsRes.stats.occupationByRessource,
+        pyRes.stats.occupationByRessource,
+        `[${sc.name}] occupationByRessource mismatch`
+      );
+      assert.deepStrictEqual(
+        jsRes.stats.occupationByPoste,
+        pyRes.stats.occupationByPoste,
+        `[${sc.name}] occupationByPoste mismatch`
+      );
+      assert.strictEqual(jsRes.stats.totalBlocage, pyRes.stats.totalBlocage, `[${sc.name}] totalBlocage`);
+      assert.strictEqual(jsRes.stats.avgWait, pyRes.stats.avgWait, `[${sc.name}] avgWait`);
+      assert.strictEqual(jsRes.stats.avgBlocage, pyRes.stats.avgBlocage, `[${sc.name}] avgBlocage`);
+      assert.strictEqual(jsRes.stats.totalOccupation, pyRes.stats.totalOccupation, `[${sc.name}] totalOccupation`);
+    });
+  }
+  console.log('SHARED TEST 6 (Python <-> JS parity) PASSED !');
+}
+
+if (process.argv.includes('--shared')) {
+  runSharedResourceTests();
+  console.log('ALL SHARED RESOURCE JS TESTS PASSED SUCCESSFULLY !');
+  process.exit(0);
+}
 
 console.log('--- TEST 1: defaultConfig & ConfigManager ---');
 assert.strictEqual(defaultConfig.postes[0].capaciteTampon, null);
@@ -193,6 +655,8 @@ assert.strictEqual(resOpen.stats.occupationByPoste.p_remontage.dureeUsinage, 435
 assert.strictEqual(resOpen.stats.occupationByPoste.p_remontage.capaciteMinutes, 435);
 assert.strictEqual(resOpen.stats.occupationByPoste.p_remontage.taux, 100);
 console.log('test_opening_hours_capacity PASSED !');
+
+runSharedResourceTests();
 
 console.log('--- TEST 7: IdealMixOptimizer all horizons 100% saturation ---');
 global.simulator = sim;
