@@ -28,7 +28,7 @@ class SteadyStatePlanner {
     if (typeof optimizer !== 'undefined') return optimizer;
     try {
       const { Optimizer } = require('./optimizer.js');
-      return new Optimizer();
+      return new Optimizer(this.getSimulator());
     } catch (e) {
       return null;
     }
@@ -43,6 +43,39 @@ class SteadyStatePlanner {
     } catch (e) {
       return null;
     }
+  }
+
+  _getComputeDailyUnionMinutes() {
+    if (typeof window !== 'undefined' && typeof window.computeDailyUnionMinutes === 'function') {
+      return window.computeDailyUnionMinutes;
+    }
+    if (typeof computeDailyUnionMinutes === 'function') return computeDailyUnionMinutes;
+    try {
+      const { computeDailyUnionMinutes: fn } = require('./simulator.js');
+      if (typeof fn === 'function') return fn;
+    } catch (e) {}
+    return null;
+  }
+
+  _getPosteRessource(p) {
+    if (!p) return null;
+    const raw = Object.prototype.hasOwnProperty.call(p, 'ressourcePartagee')
+      ? p.ressourcePartagee
+      : p.ressource_partagee;
+    if (raw === null || raw === undefined) return null;
+    const val = String(raw).trim();
+    return val || null;
+  }
+
+  _pyRound(val) {
+    const n = +val;
+    if (Number.isNaN(n) || !Number.isFinite(n)) return 0;
+    const floor = Math.floor(n);
+    const diff = n - floor;
+    if (Math.abs(diff - 0.5) < 1e-9) {
+      return (floor % 2 === 0) ? floor : floor + 1;
+    }
+    return Math.round(n);
   }
 
   /**
@@ -351,7 +384,7 @@ class SteadyStatePlanner {
     }
 
     if (axlesList.length === 0) {
-      return { tasks: [], makespan: 0, stats: {}, isStable: true, saturationByPoste: {} };
+      return { tasks: [], makespan: 0, stats: {}, isStable: true, saturationByPoste: {}, saturationByRessource: {}, totalAxlesSimulated: 0 };
     }
 
     const preloads = autoPreload ? this._generateAutoPreloads(targetObj, postes, consistances) : {};
@@ -394,12 +427,49 @@ class SteadyStatePlanner {
     });
 
     // Diagnostic de stabilité en régime permanent (flux continu multi-jours) :
-    // 1. Tous les postes doivent présenter une charge <= 100% de leur capacité d'ouverture.
+    // 1. Tous les postes et toutes les ressources partagées doivent présenter une charge <= 100%.
     // 2. Conservation du débit et encours borné :
     //    - L'encours journalier (WIP) ne doit pas diverger d'un jour sur l'autre (J >= 2)
     //    - L'intervalle de complétion des lots successifs ne doit pas dériver
+    const groups = {};
+    postes.forEach(p => {
+      const gName = this._getPosteRessource(p);
+      if (gName) {
+        if (!groups[gName]) groups[gName] = [];
+        groups[gName].push(p);
+      }
+    });
+
+    const computeUnion = this._getComputeDailyUnionMinutes();
+    const saturationByRessource = {};
+    for (const [gName, gPostes] of Object.entries(groups)) {
+      const gPids = new Set(gPostes.map(p => p.id));
+      const gTasks = tasks.filter(t => gPids.has(t.posteId));
+      const totalWorkTime = gTasks.reduce((sum, t) => sum + t.duree, 0);
+
+      const dailyUnionMinutes = computeUnion ? computeUnion(gPostes) : 0;
+      const totalCapacityMinutes = dailyUnionMinutes * simDays;
+      const saturationRate = totalCapacityMinutes > 0
+        ? this._pyRound((totalWorkTime / totalCapacityMinutes) * 100)
+        : 0;
+      const endsAfterPeriod = gTasks.some(t => t.end > totalMinutes);
+      const resStable = (saturationRate <= 100);
+
+      saturationByRessource[gName] = {
+        nom: gName,
+        postes: gPostes.map(p => p.nom || p.id),
+        postesIds: gPostes.map(p => p.id),
+        saturationRate,
+        totalWorkTime,
+        totalCapacityMinutes,
+        isStable: resStable,
+        endsAfterPeriod
+      };
+    }
+
     const allPostesStable = Object.values(saturationByPoste).every(pInfo => pInfo.isStable);
-    let isStable = allPostesStable;
+    const allRessourcesStable = Object.values(saturationByRessource).every(rInfo => rInfo.isStable);
+    let isStable = allPostesStable && allRessourcesStable;
 
     if (isStable && totalBatches > 1) {
       const axleEnds = {};
@@ -471,6 +541,7 @@ class SteadyStatePlanner {
       makespan: simResult.makespan,
       isStable,
       saturationByPoste,
+      saturationByRessource,
       totalAxlesSimulated: axlesList.length
     };
   }

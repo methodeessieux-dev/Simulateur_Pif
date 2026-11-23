@@ -6,7 +6,12 @@ d'ouverture des postes, la gestion des stocks tampons et la suppression des bloc
 """
 
 import math
-from backend.simulator import parse_time_to_minutes, simulator
+from backend.simulator import (
+    parse_time_to_minutes,
+    simulator,
+    compute_daily_union_minutes,
+    _get_poste_ressource,
+)
 from backend.optimizer import optimizer
 from backend.steadystate import steady_state_planner
 
@@ -49,6 +54,37 @@ class IdealMixPlanner:
                 duree = float(op.get("duree", 0) or 0)
                 loads[c_id][p_id] = loads[c_id].get(p_id, 0.0) + duree
         return loads
+
+    def compute_shared_capacities(self, postes: list, horizon_days: float | int = 1) -> dict:
+        """Calcule la capacité disponible pour chaque ressource partagée via l'union quotidienne des plages."""
+        groups: dict[str, list] = {}
+        for p in postes:
+            g_name = _get_poste_ressource(p)
+            if g_name:
+                groups.setdefault(g_name, []).append(p)
+        h_days = max(0.1, float(horizon_days or 1))
+        shared = {}
+        for g_name, g_postes in groups.items():
+            daily_mins = compute_daily_union_minutes(g_postes)
+            total_mins = round(daily_mins * h_days, 1)
+            shared[g_name] = {
+                "nom": g_name,
+                "postesIds": [p["id"] for p in g_postes],
+                "postesNoms": [p.get("nom", p["id"]) for p in g_postes],
+                "daily_minutes": daily_mins,
+                "total_minutes": total_mins,
+            }
+        return shared
+
+    def _compute_group_loads(self, loads: dict, shared_caps: dict) -> dict:
+        """Calcule la durée consommée par chaque consistance sur chaque groupe de ressource partagée."""
+        g_loads = {}
+        for cid, p_loads in loads.items():
+            g_loads[cid] = {
+                g_name: sum(p_loads.get(pid, 0.0) for pid in g_cap["postesIds"])
+                for g_name, g_cap in shared_caps.items()
+            }
+        return g_loads
 
     def _total_duree(self, cid: str, consistances: list) -> float:
         for c in consistances:
@@ -244,6 +280,8 @@ class IdealMixPlanner:
         target_days = 1 if is_auto else max(1, int(horizon_days))
 
         cap_1 = self.compute_capacities(postes, 1)
+        shared_cap_1 = self.compute_shared_capacities(postes, 1)
+        group_loads = self._compute_group_loads(loads, shared_cap_1)
         min_open_end = min((c["openEnd"] for c in cap_1.values()), default=795)
 
         # Vérification linéaire préliminaire des contraintes minimales impossibles
@@ -251,11 +289,23 @@ class IdealMixPlanner:
             pid: sum(min_bounds[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
             for pid in cap_1
         }
-        min_days_linear = max([1] + [
-            int(math.ceil(min_load_by_poste[pid] / cap_1[pid]["total_minutes_day"]))
-            for pid in cap_1
-            if cap_1[pid]["total_minutes_day"] > 0 and min_load_by_poste[pid] > 0
-        ])
+        min_load_by_group = {
+            g_name: sum(min_bounds[cid] * group_loads.get(cid, {}).get(g_name, 0.0) for cid in cons_ids)
+            for g_name in shared_cap_1
+        }
+        min_days_linear = max(
+            [1]
+            + [
+                int(math.ceil(min_load_by_poste[pid] / cap_1[pid]["total_minutes_day"]))
+                for pid in cap_1
+                if cap_1[pid]["total_minutes_day"] > 0 and min_load_by_poste[pid] > 0
+            ]
+            + [
+                int(math.ceil(min_load_by_group[g_name] / shared_cap_1[g_name]["daily_minutes"]))
+                for g_name in shared_cap_1
+                if shared_cap_1[g_name]["daily_minutes"] > 0 and min_load_by_group[g_name] > 0
+            ]
+        )
 
         if not is_auto and min_days_linear > target_days:
             for pid, cap_info in self.compute_capacities(postes, target_days).items():
@@ -271,13 +321,33 @@ class IdealMixPlanner:
                         "total": 0,
                         "infeasiblePosteId": pid,
                     }
+            for g_name, g_cap in self.compute_shared_capacities(postes, target_days).items():
+                used = min_load_by_group.get(g_name, 0.0)
+                cap = g_cap["total_minutes"]
+                if used > cap:
+                    diff = used - cap
+                    return {
+                        "success": False,
+                        "error": f"Les quotas minimaux dépassent la capacité de la ressource partagée « {g_name} » sur {target_days} jour(s) de {diff:.0f} minutes.",
+                        "mix": {},
+                        "total": 0,
+                        "infeasiblePosteId": g_name,
+                    }
 
         # 1. Mode auto avec quotas minimaux dépassant 1 jour de capacité
-        min_days_float = max([0.0] + [
-            min_load_by_poste[pid] / cap_1[pid]["total_minutes_day"]
-            for pid in cap_1
-            if cap_1[pid]["total_minutes_day"] > 0 and min_load_by_poste[pid] > 0
-        ])
+        min_days_float = max(
+            [0.0]
+            + [
+                min_load_by_poste[pid] / cap_1[pid]["total_minutes_day"]
+                for pid in cap_1
+                if cap_1[pid]["total_minutes_day"] > 0 and min_load_by_poste[pid] > 0
+            ]
+            + [
+                min_load_by_group[g_name] / shared_cap_1[g_name]["daily_minutes"]
+                for g_name in shared_cap_1
+                if shared_cap_1[g_name]["daily_minutes"] > 0 and min_load_by_group[g_name] > 0
+            ]
+        )
 
         is_multi_day_quota = bool(is_auto and has_user_min and min_days_float > 1.0)
         if is_multi_day_quota:
@@ -292,6 +362,7 @@ class IdealMixPlanner:
             days_float = float(d_period)
             cap_horizon = float(d_period)
             caps = self.compute_capacities(postes, d_period)
+            shared_caps = self.compute_shared_capacities(postes, d_period)
             target_end = (d_period - 1) * 1440 + min_open_end
 
             def _sim_ms(cand_mix: dict) -> int:
@@ -323,6 +394,11 @@ class IdealMixPlanner:
                         d1 = loads[c1_id].get(pid, 0.0)
                         if d1 > 0:
                             q1_max_lin = min(q1_max_lin, int((max(0.0, rem) + 1e-9) // d1))
+                    for g_name, g_cap in shared_caps.items():
+                        rem = g_cap["total_minutes"] - q2 * group_loads[c2_id].get(g_name, 0.0)
+                        d1 = group_loads[c1_id].get(g_name, 0.0)
+                        if d1 > 0:
+                            q1_max_lin = min(q1_max_lin, int((max(0.0, rem) + 1e-9) // d1))
                     lo, hi = min_bounds[c1_id], max(min_bounds[c1_id], q1_max_lin)
                     best_q1 = lo
                     while lo <= hi:
@@ -340,6 +416,10 @@ class IdealMixPlanner:
                         avg_d = (1.0 - target_r2) * loads[c1_id].get(pid, 0.0) + target_r2 * loads[c2_id].get(pid, 0.0)
                         if avg_d > 0:
                             max_n = min(max_n, int((cap_info["total_minutes"] + 1e-9) // avg_d) + 2)
+                    for g_name, g_cap in shared_caps.items():
+                        avg_d = (1.0 - target_r2) * group_loads[c1_id].get(g_name, 0.0) + target_r2 * group_loads[c2_id].get(g_name, 0.0)
+                        if avg_d > 0:
+                            max_n = min(max_n, int((g_cap["total_minutes"] + 1e-9) // avg_d) + 2)
 
                     min_n = max(1, min_bounds[c1_id] + min_bounds[c2_id])
                     lo_n, hi_n = min_n, max(min_n, max_n)
@@ -386,6 +466,13 @@ class IdealMixPlanner:
                                 pct = (used_m / cap_m) * 100.0
                                 if pct > max_raw_pct:
                                     max_raw_pct = pct
+                        for g_name, g_cap in shared_caps.items():
+                            cap_m = g_cap["total_minutes"]
+                            if cap_m > 0:
+                                used_m = b_q1 * group_loads[c1_id].get(g_name, 0.0) + q2 * group_loads[c2_id].get(g_name, 0.0)
+                                pct = (used_m / cap_m) * 100.0
+                                if pct > max_raw_pct:
+                                    max_raw_pct = pct
                         score = (
                             1 if in_ratio else 0,
                             round(max_raw_pct, 3),
@@ -406,6 +493,10 @@ class IdealMixPlanner:
                 for pid, dur in loads[cid].items():
                     if dur > 0 and pid in caps:
                         max_q = min(max_q, int((caps[pid]["total_minutes"] + 1e-9) // dur))
+                for g_name, g_cap in shared_caps.items():
+                    dur = group_loads[cid].get(g_name, 0.0)
+                    if dur > 0:
+                        max_q = min(max_q, int((g_cap["total_minutes"] + 1e-9) // dur))
                 lo, hi = min_bounds[cid], max(min_bounds[cid], max_q)
                 best_q = lo
                 while lo <= hi:
@@ -425,7 +516,12 @@ class IdealMixPlanner:
                             continue
                         cand = dict(best_mix)
                         cand[cid] += 1
-                        if _sim_ms(cand) <= target_end:
+                        within_shared = all(
+                            sum(cand[c] * group_loads[c].get(g_name, 0.0) for c in cons_ids) <= g_cap["total_minutes"] + 1e-9
+                            for g_name, g_cap in shared_caps.items()
+                            if g_cap["total_minutes"] > 0
+                        )
+                        if within_shared and _sim_ms(cand) <= target_end:
                             best_mix[cid] += 1
                             added = True
                     if not added:
@@ -490,6 +586,35 @@ class IdealMixPlanner:
 
         max_load_pct = postes_load[bottleneck_id]["percent"] if bottleneck_id else 0.0
         bottleneck_nom = raw_capacities[bottleneck_id]["nom"] if bottleneck_id else ""
+        bottleneck_out_id = bottleneck_id
+
+        raw_shared_caps = self.compute_shared_capacities(postes, cap_horizon)
+        ressources_load = {}
+        bottleneck_ressource = None
+        for g_name, g_cap in raw_shared_caps.items():
+            used = round(sum(used_map.get(pid, 0.0) for pid in g_cap["postesIds"]), 1)
+            raw_cap = g_cap["total_minutes"]
+            eff_cap = max(used, round(raw_cap, 1))
+            pct = min(100.0, round((used / eff_cap * 100.0) if eff_cap > 0 else 0.0, 1))
+            ratio = (used / raw_cap) if raw_cap > 0 else 0.0
+            ressources_load[g_name] = {
+                "nom": g_name,
+                "postesIds": list(g_cap["postesIds"]),
+                "postesNoms": list(g_cap["postesNoms"]),
+                "usedMinutes": used,
+                "capacityMinutes": eff_cap,
+                "rawCapacityMinutes": raw_cap,
+                "percent": pct,
+            }
+            if ratio > max_raw_ratio:
+                max_raw_ratio = ratio
+                bottleneck_ressource = g_name
+
+        if bottleneck_ressource:
+            r_info = ressources_load[bottleneck_ressource]
+            max_load_pct = r_info["percent"]
+            bottleneck_nom = f"{bottleneck_ressource} ({' + '.join(r_info['postesNoms'])})"
+            bottleneck_out_id = bottleneck_ressource
 
         critical_str = f"{min_open_end // 60:02d}:{min_open_end % 60:02d}"
         days_float_str = f"{days_float:.1f}".replace('.', ',')
@@ -523,9 +648,10 @@ class IdealMixPlanner:
             "criticalClosingStr": critical_str,
             "temporalBottleneck": "",
             "bottleneckNom": bottleneck_nom,
-            "bottleneckPosteId": bottleneck_id,
+            "bottleneckPosteId": bottleneck_out_id,
             "bottleneckPercent": max_load_pct,
             "postesLoad": postes_load,
+            "ressourcesLoad": ressources_load,
             "simResult": sim_res,
         }
 
@@ -599,13 +725,18 @@ class IdealMixPlanner:
                 "rates": {},
                 "averageLoad": 0.0,
                 "bottleneckPosteId": "",
+                "bottleneckNom": "",
+                "bottleneckPercent": 0.0,
+                "ressourcesLoad": {},
                 "sequence": [],
                 "stable": False,
             }
 
         constraints = constraints or {}
         caps_24h = self.compute_capacities(postes, horizon_days=1)
+        shared_caps_24h = self.compute_shared_capacities(postes, horizon_days=1)
         loads = self.compute_consistance_loads(consistances)
+        group_loads = self._compute_group_loads(loads, shared_caps_24h)
         cons_ids = [c["id"] for c in consistances]
         arrival_mins = parse_time_to_minutes(batch_arrival_time)
 
@@ -631,11 +762,51 @@ class IdealMixPlanner:
                     "rates": {},
                     "averageLoad": 0.0,
                     "bottleneckPosteId": pid,
+                    "bottleneckNom": cap_info["nom"],
+                    "bottleneckPercent": 0.0,
+                    "ressourcesLoad": {},
+                    "sequence": [],
+                    "stable": False,
+                }
+
+        for g_name, g_cap in shared_caps_24h.items():
+            cap = g_cap["total_minutes"]
+            used_min = sum(min_bounds[cid] * group_loads.get(cid, {}).get(g_name, 0.0) for cid in cons_ids)
+            if cap > 0 and used_min > cap:
+                diff = used_min - cap
+                return {
+                    "success": False,
+                    "error": f"Les quotas minimaux dépassent la capacité journalière de la ressource partagée « {g_name} » de {diff:.0f} min.",
+                    "total": 0,
+                    "mix": {},
+                    "rates": {},
+                    "averageLoad": 0.0,
+                    "bottleneckPosteId": g_name,
+                    "bottleneckNom": f"{g_name} ({' + '.join(g_cap['postesNoms'])})",
+                    "bottleneckPercent": 0.0,
+                    "ressourcesLoad": {},
                     "sequence": [],
                     "stable": False,
                 }
 
         active_postes = [pid for pid in caps_24h if caps_24h[pid]["total_minutes"] > 0]
+        active_groups = [g_name for g_name in shared_caps_24h if shared_caps_24h[g_name]["total_minutes"] > 0]
+
+        def _exceeds_any_cap(cand_mix: dict) -> bool:
+            if any(
+                sum(cand_mix[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
+                > caps_24h[pid]["total_minutes"]
+                for pid in active_postes
+            ):
+                return True
+            if any(
+                sum(cand_mix[cid] * group_loads.get(cid, {}).get(g_name, 0.0) for cid in cons_ids)
+                > shared_caps_24h[g_name]["total_minutes"]
+                for g_name in active_groups
+            ):
+                return True
+            return False
+
         best_cand = None
 
         has_target_ratios = bool(target_ratios and any(float(target_ratios.get(cid, 0.0) or 0) > 0 for cid in cons_ids))
@@ -650,8 +821,13 @@ class IdealMixPlanner:
                 pid: sum(norm_r[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
                 for pid in active_postes
             }
+            avg_group_duree = {
+                g_name: sum(norm_r[cid] * group_loads.get(cid, {}).get(g_name, 0.0) for cid in cons_ids)
+                for g_name in active_groups
+            }
             max_n_static = min(
                 [int(caps_24h[pid]["total_minutes"] // avg_duree[pid]) for pid in active_postes if avg_duree[pid] > 0]
+                + [int(shared_caps_24h[g_name]["total_minutes"] // avg_group_duree[g_name]) for g_name in active_groups if avg_group_duree[g_name] > 0]
                 + [100]
             )
             max_n = min(max_n_static, sum(max_bounds.values()))
@@ -669,11 +845,7 @@ class IdealMixPlanner:
                 if any(cand_mix[cid] < min_bounds[cid] or cand_mix[cid] > max_bounds[cid] for cid in cons_ids):
                     continue
 
-                if any(
-                    sum(cand_mix[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
-                    > caps_24h[pid]["total_minutes"]
-                    for pid in active_postes
-                ):
+                if _exceeds_any_cap(cand_mix):
                     continue
 
                 sim_res_multi = steady_state_planner.simulate_multi_day(cand_mix, 24, postes, consistances, sim_days=3)
@@ -695,14 +867,17 @@ class IdealMixPlanner:
                 c1_id, c2_id = cons_ids[0], cons_ids[1]
                 q1_max = min(max_bounds[c1_id], max([int(caps_24h[pid]["total_minutes"] // loads[c1_id][pid]) for pid in active_postes if loads.get(c1_id, {}).get(pid, 0.0) > 0] + [50]))
                 q2_max = min(max_bounds[c2_id], max([int(caps_24h[pid]["total_minutes"] // loads[c2_id][pid]) for pid in active_postes if loads.get(c2_id, {}).get(pid, 0.0) > 0] + [50]))
+                for g_name in active_groups:
+                    g_d1 = group_loads.get(c1_id, {}).get(g_name, 0.0)
+                    g_d2 = group_loads.get(c2_id, {}).get(g_name, 0.0)
+                    if g_d1 > 0:
+                        q1_max = min(q1_max, int(shared_caps_24h[g_name]["total_minutes"] // g_d1))
+                    if g_d2 > 0:
+                        q2_max = min(q2_max, int(shared_caps_24h[g_name]["total_minutes"] // g_d2))
                 for q1 in range(base_mins[c1_id], q1_max + 1):
                     for q2 in range(base_mins[c2_id], q2_max + 1):
                         cand = {c1_id: q1, c2_id: q2}
-                        if any(
-                            sum(cand[cid] * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
-                            > caps_24h[pid]["total_minutes"]
-                            for pid in active_postes
-                        ):
+                        if _exceeds_any_cap(cand):
                             continue
                         phi = (
                             sum(
@@ -716,12 +891,13 @@ class IdealMixPlanner:
             elif len(cons_ids) == 1:
                 cid = cons_ids[0]
                 q_max = min(max_bounds[cid], max([int(caps_24h[pid]["total_minutes"] // loads[cid][pid]) for pid in active_postes if loads.get(cid, {}).get(pid, 0.0) > 0] + [50]))
+                for g_name in active_groups:
+                    g_d = group_loads.get(cid, {}).get(g_name, 0.0)
+                    if g_d > 0:
+                        q_max = min(q_max, int(shared_caps_24h[g_name]["total_minutes"] // g_d))
                 for q in range(base_mins[cid], q_max + 1):
                     cand = {cid: q}
-                    if any(
-                        cand[cid] * loads.get(cid, {}).get(pid, 0.0) > caps_24h[pid]["total_minutes"]
-                        for pid in active_postes
-                    ):
+                    if _exceeds_any_cap(cand):
                         continue
                     phi = (
                         sum(
@@ -733,7 +909,8 @@ class IdealMixPlanner:
                     candidates.append((phi, cand))
             else:
                 # K > 2 : exploration heuristique
-                candidates.append((0.0, base_mins))
+                if not _exceeds_any_cap(base_mins):
+                    candidates.append((0.0, base_mins))
 
             candidates.sort(key=lambda x: x[0], reverse=True)
             for phi, cand in candidates:
@@ -753,11 +930,13 @@ class IdealMixPlanner:
 
         rates = {}
         postes_load = {}
+        raw_poste_ratios = {}
         for pid, cap_info in caps_24h.items():
             cap = cap_info["total_minutes"]
             used = sum(best_cand.get(cid, 0) * loads.get(cid, {}).get(pid, 0.0) for cid in cons_ids)
             pct = round((used / cap * 100.0) if cap > 0 else 0.0, 1)
             rates[pid] = pct
+            raw_poste_ratios[pid] = (used / cap) if cap > 0 else 0.0
             postes_load[pid] = {
                 "nom": cap_info["nom"],
                 "usedMinutes": round(used, 1),
@@ -771,12 +950,38 @@ class IdealMixPlanner:
             if active_postes
             else 0.0
         )
-        bn_id = max(active_postes, key=lambda pid: rates.get(pid, 0.0)) if active_postes else ""
-        
+        bn_id = max(active_postes, key=lambda pid: raw_poste_ratios.get(pid, 0.0)) if active_postes else ""
+        max_bn_ratio = raw_poste_ratios.get(bn_id, 0.0) if bn_id else -1.0
+        bn_pct = rates.get(bn_id, 0.0) if bn_id else 0.0
+        bn_nom = caps_24h[bn_id]["nom"] if bn_id else ""
+
+        ressources_load = {}
+        res_rates = {}
+        for g_name, g_cap in shared_caps_24h.items():
+            cap = g_cap["total_minutes"]
+            used = sum(best_cand.get(cid, 0) * group_loads.get(cid, {}).get(g_name, 0.0) for cid in cons_ids)
+            pct = round((used / cap * 100.0) if cap > 0 else 0.0, 1)
+            ratio = (used / cap) if cap > 0 else 0.0
+            res_rates[g_name] = pct
+            ressources_load[g_name] = {
+                "nom": g_name,
+                "postesIds": list(g_cap["postesIds"]),
+                "postesNoms": list(g_cap["postesNoms"]),
+                "usedMinutes": round(used, 1),
+                "capacityMinutes": cap,
+                "percent": pct,
+            }
+            if ratio > max_bn_ratio:
+                max_bn_ratio = ratio
+                bn_id = g_name
+                bn_pct = pct
+                bn_nom = f"{g_name} ({' + '.join(g_cap['postesNoms'])})"
+
         sim_multi_final = steady_state_planner.simulate_multi_day(best_cand, 24, postes, consistances, sim_days=3)
         stable = (
             sim_multi_final.get("isStable", False)
             and all(rates[pid] <= 100.0 for pid in active_postes)
+            and all(res_rates[g_name] <= 100.0 for g_name in active_groups)
             and (tot > 0)
         )
 
@@ -787,9 +992,12 @@ class IdealMixPlanner:
             "rates": rates,
             "averageLoad": avg_load,
             "bottleneckPosteId": bn_id,
+            "bottleneckNom": bn_nom,
+            "bottleneckPercent": bn_pct,
             "sequence": seq,
             "stable": stable,
             "postesLoad": postes_load,
+            "ressourcesLoad": ressources_load,
             "makespan": real_ms,
             "totalBlocage": total_blocage,
         }

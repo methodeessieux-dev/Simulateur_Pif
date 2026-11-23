@@ -246,3 +246,112 @@ def test_api_idealmix_multi_day_endpoint():
     assert "Étalement Gantt : Jour 5 à 13:02" in data["executionDurationStr"]
     assert "Reprofilage" in data["bottleneckNom"]
     assert data["bottleneckPercent"] >= 60.0
+
+
+def test_shared_resource_compute_shared_capacities():
+    """Vérifie compute_shared_capacities via l'union quotidienne des plages sans multiplier par emplacements."""
+    planner = IdealMixPlanner()
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 2, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "10:00", "openEnd": "15:00", "ressourcePartagee": "  OpA  "},
+        {"id": "p3", "nom": "Poste 3", "emplacements": 1, "openStart": "06:00", "openEnd": "14:00", "ressourcePartagee": None},
+    ]
+    shared = planner.compute_shared_capacities(postes, horizon_days=2)
+    assert list(shared.keys()) == ["OpA"]
+    assert shared["OpA"]["nom"] == "OpA"
+    assert shared["OpA"]["postesIds"] == ["p1", "p2"]
+    assert shared["OpA"]["postesNoms"] == ["Poste 1", "Poste 2"]
+    assert shared["OpA"]["daily_minutes"] == 480
+    assert shared["OpA"]["total_minutes"] == 960.0
+
+
+def test_ideal_mix_shared_resource_caps_total_and_flags_bottleneck():
+    """2 postes 07:00-13:00 (360 min) sous OpA, 1 consistance (30+30=60 min/essieu) -> max <= 6 et goulot OpA."""
+    planner = IdealMixPlanner()
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "IS1",
+            "operations": [
+                {"posteId": "p1", "duree": 30, "nom": "Op 1"},
+                {"posteId": "p2", "duree": 30, "nom": "Op 2"},
+            ],
+        },
+    ]
+    res = planner.compute_ideal_mix(consistances, postes, {}, horizon_days=1)
+    assert res["success"] is True
+    assert res["total"] <= 6
+    assert res["total"] == 6
+    assert "ressourcesLoad" in res
+    assert "OpA" in res["ressourcesLoad"]
+    assert res["ressourcesLoad"]["OpA"]["usedMinutes"] == 360.0
+    assert res["ressourcesLoad"]["OpA"]["rawCapacityMinutes"] == 360.0
+    assert res["ressourcesLoad"]["OpA"]["percent"] == 100.0
+    assert "OpA" in res["bottleneckNom"]
+    assert res["bottleneckNom"] == "OpA (Poste 1 + Poste 2)"
+    assert res["bottleneckPercent"] == 100.0
+    assert res["bottleneckPosteId"] == "OpA"
+
+
+def test_ideal_mix_shared_resource_min_constraints_infeasible():
+    """Des quotas minimaux dépassant la capacité d'une ressource partagée échouent même si chaque poste seul passe."""
+    planner = IdealMixPlanner()
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "IS1",
+            "operations": [
+                {"posteId": "p1", "duree": 30, "nom": "Op 1"},
+                {"posteId": "p2", "duree": 30, "nom": "Op 2"},
+            ],
+        },
+    ]
+    res = planner.compute_ideal_mix(consistances, postes, {"c1": {"min": 7}}, horizon_days=1)
+    assert res["success"] is False
+    assert "OpA" in res["error"]
+    assert "dépasse" in res["error"]
+
+
+def test_ideal_mix_shared_resource_two_consistances_caps_and_bottleneck():
+    """Avec 2 consistances (dont poste dédié), la contrainte partagée plafonne le mix et figure dans ressourcesLoad."""
+    planner = IdealMixPlanner()
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+        {"id": "p3", "nom": "Poste 3", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "IS1",
+            "operations": [
+                {"posteId": "p1", "duree": 20, "nom": "Op 1"},
+                {"posteId": "p2", "duree": 20, "nom": "Op 2"},
+            ],
+        },
+        {
+            "id": "c2",
+            "nom": "IS2",
+            "operations": [
+                {"posteId": "p1", "duree": 30, "nom": "Op 1"},
+                {"posteId": "p2", "duree": 30, "nom": "Op 2"},
+                {"posteId": "p3", "duree": 40, "nom": "Op 3"},
+            ],
+        },
+    ]
+    res = planner.compute_ideal_mix(consistances, postes, {}, horizon_days=1)
+    assert res["success"] is True
+    assert "ressourcesLoad" in res
+    assert "OpA" in res["ressourcesLoad"]
+    assert res["ressourcesLoad"]["OpA"]["usedMinutes"] <= 360.0
+    assert "OpA" in res["bottleneckNom"]
+    assert res["bottleneckPercent"] == res["ressourcesLoad"]["OpA"]["percent"]
+

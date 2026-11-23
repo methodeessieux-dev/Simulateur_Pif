@@ -1,10 +1,245 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { Simulator } = require('../js/simulator.js');
 const { Optimizer } = require('../js/optimizer.js');
 const { IdealMixOptimizer } = require('../js/idealmix.js');
 const { SteadyStatePlanner } = require('../js/steadystate.js');
+
+function runSharedResourceTests() {
+  console.log('=== SHARED RESOURCE TESTS: JS IdealMix & SteadyState ===');
+  const planner = new IdealMixOptimizer();
+  const ssp = new SteadyStatePlanner();
+
+  // 1. computeSharedCapacities (union quotidienne non multipliée par emplacements)
+  const postesCap = [
+    { id: 'p1', nom: 'Poste 1', emplacements: 2, openStart: '07:00', openEnd: '13:00', ressourcePartagee: 'OpA' },
+    { id: 'p2', nom: 'Poste 2', emplacements: 1, openStart: '10:00', openEnd: '15:00', ressourcePartagee: '  OpA  ' },
+    { id: 'p3', nom: 'Poste 3', emplacements: 1, openStart: '06:00', openEnd: '14:00', ressourcePartagee: null }
+  ];
+  const sharedCap = planner.computeSharedCapacities(postesCap, 2);
+  assert.deepStrictEqual(Object.keys(sharedCap), ['OpA']);
+  assert.strictEqual(sharedCap.OpA.nom, 'OpA');
+  assert.deepStrictEqual(sharedCap.OpA.postesIds, ['p1', 'p2']);
+  assert.deepStrictEqual(sharedCap.OpA.postesNoms, ['Poste 1', 'Poste 2']);
+  assert.strictEqual(sharedCap.OpA.dailyMinutes, 480);
+  assert.strictEqual(sharedCap.OpA.totalMinutes, 960.0);
+  console.log('SHARED TEST 1 (computeSharedCapacities) PASSED !');
+
+  // 2. computeIdealMix caps total <= 6 and flags bottleneck OpA
+  const postes1 = [
+    { id: 'p1', nom: 'Poste 1', emplacements: 1, openStart: '07:00', openEnd: '13:00', ressourcePartagee: 'OpA' },
+    { id: 'p2', nom: 'Poste 2', emplacements: 1, openStart: '07:00', openEnd: '13:00', ressourcePartagee: 'OpA' }
+  ];
+  const cons1 = [
+    {
+      id: 'c1',
+      nom: 'IS1',
+      operations: [
+        { posteId: 'p1', duree: 30, nom: 'Op 1' },
+        { posteId: 'p2', duree: 30, nom: 'Op 2' }
+      ]
+    }
+  ];
+  const idealRes = planner.computeIdealMix(cons1, postes1, {}, 1);
+  assert.strictEqual(idealRes.success, true);
+  assert(idealRes.total <= 6, `Total must be <= 6, got ${idealRes.total}`);
+  assert.strictEqual(idealRes.total, 6);
+  assert(idealRes.ressourcesLoad && idealRes.ressourcesLoad.OpA, 'ressourcesLoad.OpA must exist');
+  assert.strictEqual(idealRes.ressourcesLoad.OpA.usedMinutes, 360.0);
+  assert.strictEqual(idealRes.ressourcesLoad.OpA.rawCapacityMinutes, 360.0);
+  assert.strictEqual(idealRes.ressourcesLoad.OpA.percent, 100.0);
+  assert(idealRes.bottleneckNom.includes('OpA'), `bottleneckNom must flag OpA, got ${idealRes.bottleneckNom}`);
+  assert.strictEqual(idealRes.bottleneckNom, 'OpA (Poste 1 + Poste 2)');
+  assert.strictEqual(idealRes.bottleneckPercent, 100.0);
+  assert.strictEqual(idealRes.bottleneckPosteId, 'OpA');
+
+  const idealInf = planner.computeIdealMix(cons1, postes1, { c1: { min: 7 } }, 1);
+  assert.strictEqual(idealInf.success, false);
+  assert(idealInf.error.includes('OpA'));
+  console.log('SHARED TEST 2 (computeIdealMix shared resource cap & bottleneck) PASSED !');
+
+  // 3. SteadyStatePlanner.simulateMultiDay detects saturationByRessource > 100% -> isStable = false
+  const postesUnstable = [
+    { id: 'p1', nom: 'Poste 1', emplacements: 1, openStart: '07:00', openEnd: '17:00', ressourcePartagee: 'OpA' },
+    { id: 'p2', nom: 'Poste 2', emplacements: 1, openStart: '07:00', openEnd: '17:00', ressourcePartagee: 'OpA' }
+  ];
+  const consUnstable = [
+    {
+      id: 'c1',
+      nom: 'IS1',
+      operations: [
+        { posteId: 'p1', duree: 60, nom: 'Op 1' },
+        { posteId: 'p2', duree: 60, nom: 'Op 2' }
+      ]
+    }
+  ];
+  const multiUnstable = ssp.simulateMultiDay({ c1: 6 }, 24, postesUnstable, consUnstable, 3);
+  assert.strictEqual(multiUnstable.saturationByPoste.p1.saturationRate, 60);
+  assert.strictEqual(multiUnstable.saturationByPoste.p2.saturationRate, 60);
+  assert.strictEqual(multiUnstable.saturationByPoste.p1.isStable, true);
+  assert.strictEqual(multiUnstable.saturationByPoste.p2.isStable, true);
+  assert(multiUnstable.saturationByRessource && multiUnstable.saturationByRessource.OpA, 'saturationByRessource.OpA must exist');
+  assert.strictEqual(multiUnstable.saturationByRessource.OpA.saturationRate, 120);
+  assert.strictEqual(multiUnstable.saturationByRessource.OpA.isStable, false);
+  assert.strictEqual(multiUnstable.isStable, false);
+  console.log('SHARED TEST 3 (simulateMultiDay saturationByRessource unstable) PASSED !');
+
+  // 4. computeSteadyStateMix shared resource caps, targetRatios, infeasible & bottleneck
+  const ssRes = planner.computeSteadyStateMix(cons1, postes1);
+  assert.strictEqual(ssRes.success, true);
+  assert.strictEqual(ssRes.total, 6);
+  assert.strictEqual(ssRes.stable, true);
+  assert(ssRes.ressourcesLoad && ssRes.ressourcesLoad.OpA, 'ssRes.ressourcesLoad.OpA must exist');
+  assert.strictEqual(ssRes.ressourcesLoad.OpA.percent, 100.0);
+  assert.strictEqual(ssRes.bottleneckPosteId, 'OpA');
+  assert.strictEqual(ssRes.bottleneckNom, 'OpA (Poste 1 + Poste 2)');
+  assert.strictEqual(ssRes.bottleneckPercent, 100.0);
+
+  const ssInf = planner.computeSteadyStateMix(cons1, postes1, { c1: { min: 7 } });
+  assert.strictEqual(ssInf.success, false);
+  assert(ssInf.error.includes('OpA'));
+  assert(ssInf.error.includes('dépassent la capacité journalière'));
+
+  const cons2Ratio = [
+    {
+      id: 'c1',
+      nom: 'IS1',
+      operations: [
+        { posteId: 'p1', duree: 20, nom: 'Op 1' },
+        { posteId: 'p2', duree: 20, nom: 'Op 2' }
+      ]
+    },
+    {
+      id: 'c2',
+      nom: 'IS2',
+      operations: [
+        { posteId: 'p1', duree: 40, nom: 'Op 1' },
+        { posteId: 'p2', duree: 40, nom: 'Op 2' }
+      ]
+    }
+  ];
+  const ssRatio = planner.computeSteadyStateMix(cons2Ratio, postes1, {}, { c1: 0.5, c2: 0.5 });
+  assert.strictEqual(ssRatio.success, true);
+  assert.strictEqual(ssRatio.stable, true);
+  assert(ssRatio.ressourcesLoad.OpA.usedMinutes <= 360.0);
+  assert(Math.abs(ssRatio.mix.c1 - ssRatio.mix.c2) <= 1);
+  console.log('SHARED TEST 4 (computeSteadyStateMix shared resource & targetRatios) PASSED !');
+
+  // 5. Python <-> JS Parity check across shared resource scenarios
+  const postes2Cons = [
+    { id: 'p1', nom: 'Poste 1', emplacements: 1, openStart: '07:00', openEnd: '13:00', ressourcePartagee: 'OpA' },
+    { id: 'p2', nom: 'Poste 2', emplacements: 1, openStart: '07:00', openEnd: '13:00', ressourcePartagee: 'OpA' },
+    { id: 'p3', nom: 'Poste 3', emplacements: 1, openStart: '07:00', openEnd: '13:00' }
+  ];
+  const cons2 = [
+    {
+      id: 'c1',
+      nom: 'IS1',
+      operations: [
+        { posteId: 'p1', duree: 20, nom: 'Op 1' },
+        { posteId: 'p2', duree: 20, nom: 'Op 2' }
+      ]
+    },
+    {
+      id: 'c2',
+      nom: 'IS2',
+      operations: [
+        { posteId: 'p1', duree: 30, nom: 'Op 1' },
+        { posteId: 'p2', duree: 30, nom: 'Op 2' },
+        { posteId: 'p3', duree: 40, nom: 'Op 3' }
+      ]
+    }
+  ];
+  const pyCode = [
+    'import json, sys',
+    'from backend.idealmix import IdealMixPlanner',
+    'from backend.steadystate import steady_state_planner',
+    'payload = json.load(sys.stdin)',
+    'p = IdealMixPlanner()',
+    'out = {',
+    '  "shared_cap": p.compute_shared_capacities(payload["postesCap"], 2),',
+    '  "ideal_1": p.compute_ideal_mix(payload["cons1"], payload["postes1"], {}, horizon_days=1),',
+    '  "ideal_2": p.compute_ideal_mix(payload["cons2"], payload["postes2Cons"], {}, horizon_days=1),',
+    '  "ss_1": p.compute_steady_state_mix(payload["cons1"], payload["postes1"]),',
+    '  "ss_2": p.compute_steady_state_mix(payload["cons2"], payload["postes2Cons"]),',
+    '  "ss_ratio": p.compute_steady_state_mix(payload["cons2Ratio"], payload["postes1"], target_ratios={"c1": 0.5, "c2": 0.5}),',
+    '  "multi_unstable": steady_state_planner.simulate_multi_day({"c1": 6}, 24, payload["postesUnstable"], payload["consUnstable"], sim_days=3),',
+    '}',
+    'print(json.dumps(out))'
+  ].join('\n');
+
+  const pyRaw = execFileSync('python', ['-c', pyCode], {
+    input: JSON.stringify({
+      postesCap,
+      postes1,
+      cons1,
+      postes2Cons,
+      cons2,
+      cons2Ratio,
+      postesUnstable,
+      consUnstable
+    }),
+    encoding: 'utf8',
+    cwd: path.join(__dirname, '..')
+  });
+  const pyOut = JSON.parse(pyRaw);
+
+  // Parity: computeSharedCapacities
+  assert.strictEqual(sharedCap.OpA.dailyMinutes, pyOut.shared_cap.OpA.daily_minutes);
+  assert.strictEqual(sharedCap.OpA.totalMinutes, pyOut.shared_cap.OpA.total_minutes);
+  assert.deepStrictEqual(sharedCap.OpA.postesIds, pyOut.shared_cap.OpA.postesIds);
+  assert.deepStrictEqual(sharedCap.OpA.postesNoms, pyOut.shared_cap.OpA.postesNoms);
+
+  // Parity: computeIdealMix
+  const idealRes2 = planner.computeIdealMix(cons2, postes2Cons, {}, 1);
+  for (const [jsR, pyR, label] of [[idealRes, pyOut.ideal_1, 'ideal_1'], [idealRes2, pyOut.ideal_2, 'ideal_2']]) {
+    assert.strictEqual(jsR.success, pyR.success, `${label}.success`);
+    assert.strictEqual(jsR.total, pyR.total, `${label}.total`);
+    assert.deepStrictEqual(jsR.mix, pyR.mix, `${label}.mix`);
+    assert.strictEqual(jsR.endMinutes, pyR.endMinutes, `${label}.endMinutes`);
+    assert.strictEqual(jsR.bottleneckNom, pyR.bottleneckNom, `${label}.bottleneckNom`);
+    assert.strictEqual(jsR.bottleneckPosteId, pyR.bottleneckPosteId, `${label}.bottleneckPosteId`);
+    assert.strictEqual(jsR.bottleneckPercent, pyR.bottleneckPercent, `${label}.bottleneckPercent`);
+    assert.deepStrictEqual(jsR.postesLoad, pyR.postesLoad, `${label}.postesLoad`);
+    assert.deepStrictEqual(jsR.ressourcesLoad, pyR.ressourcesLoad, `${label}.ressourcesLoad`);
+  }
+
+  // Parity: computeSteadyStateMix
+  const ssRes2 = planner.computeSteadyStateMix(cons2, postes2Cons);
+  for (const [jsS, pyS, label] of [[ssRes, pyOut.ss_1, 'ss_1'], [ssRes2, pyOut.ss_2, 'ss_2'], [ssRatio, pyOut.ss_ratio, 'ss_ratio']]) {
+    assert.strictEqual(jsS.success, pyS.success, `${label}.success`);
+    assert.strictEqual(jsS.total, pyS.total, `${label}.total`);
+    assert.deepStrictEqual(jsS.mix, pyS.mix, `${label}.mix`);
+    assert.deepStrictEqual(jsS.rates, pyS.rates, `${label}.rates`);
+    assert.strictEqual(jsS.averageLoad, pyS.averageLoad, `${label}.averageLoad`);
+    assert.strictEqual(jsS.bottleneckPosteId, pyS.bottleneckPosteId, `${label}.bottleneckPosteId`);
+    assert.strictEqual(jsS.bottleneckNom, pyS.bottleneckNom, `${label}.bottleneckNom`);
+    assert.strictEqual(jsS.bottleneckPercent, pyS.bottleneckPercent, `${label}.bottleneckPercent`);
+    assert.strictEqual(jsS.stable, pyS.stable, `${label}.stable`);
+    assert.deepStrictEqual(jsS.postesLoad, pyS.postesLoad, `${label}.postesLoad`);
+    assert.deepStrictEqual(jsS.ressourcesLoad, pyS.ressourcesLoad, `${label}.ressourcesLoad`);
+    assert.strictEqual(jsS.makespan, pyS.makespan, `${label}.makespan`);
+    assert.strictEqual(jsS.totalBlocage, pyS.totalBlocage, `${label}.totalBlocage`);
+  }
+
+  // Parity: simulateMultiDay
+  assert.strictEqual(multiUnstable.makespan, pyOut.multi_unstable.makespan);
+  assert.strictEqual(multiUnstable.isStable, pyOut.multi_unstable.isStable);
+  assert.strictEqual(multiUnstable.totalAxlesSimulated, pyOut.multi_unstable.totalAxlesSimulated);
+  assert.deepStrictEqual(multiUnstable.saturationByPoste, pyOut.multi_unstable.saturationByPoste);
+  assert.deepStrictEqual(multiUnstable.saturationByRessource, pyOut.multi_unstable.saturationByRessource);
+  console.log('SHARED TEST 5 (Python <-> JS parity) PASSED !');
+}
+
+if (process.argv.includes('--shared')) {
+  runSharedResourceTests();
+  console.log('ALL SHARED RESOURCE JS TESTS PASSED SUCCESSFULLY !');
+  process.exit(0);
+}
+
+runSharedResourceTests();
 
 const configPath = path.join(__dirname, '..', 'config.json');
 const workshopConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));

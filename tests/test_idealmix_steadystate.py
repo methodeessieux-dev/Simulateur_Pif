@@ -383,5 +383,102 @@ def test_steady_state_cycle_gantt_has_immediate_downstream_activity(workshop_con
         assert "openEnd" in ph
 
 
+def test_steady_state_shared_resource_saturation_unstable():
+    """Lot quotidien donnant 60% sur p1 et 60% sur p2 sous OpA -> saturationByRessource['OpA']==120 et isStable==False."""
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "openStart": "07:00", "openEnd": "17:00", "ressourcePartagee": "OpA"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "07:00", "openEnd": "17:00", "ressourcePartagee": "OpA"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "IS1",
+            "operations": [
+                {"posteId": "p1", "duree": 60, "nom": "Op 1"},
+                {"posteId": "p2", "duree": 60, "nom": "Op 2"},
+            ],
+        }
+    ]
+    res = steady_state_planner.simulate_multi_day({"c1": 6}, 24, postes, consistances, sim_days=3)
+    assert res["saturationByPoste"]["p1"]["saturationRate"] == 60
+    assert res["saturationByPoste"]["p2"]["saturationRate"] == 60
+    assert res["saturationByPoste"]["p1"]["isStable"] is True
+    assert res["saturationByPoste"]["p2"]["isStable"] is True
+    assert "saturationByRessource" in res
+    assert "OpA" in res["saturationByRessource"]
+    assert res["saturationByRessource"]["OpA"]["saturationRate"] == 120
+    assert res["saturationByRessource"]["OpA"]["isStable"] is False
+    assert res["isStable"] is False
+
+
+def test_steady_state_mix_shared_resource_caps_and_bottleneck():
+    """compute_steady_state_mix plafonne par la ressource partagée, détecte le goulot et remplit ressourcesLoad."""
+    planner = IdealMixPlanner()
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "IS1",
+            "operations": [
+                {"posteId": "p1", "duree": 30, "nom": "Op 1"},
+                {"posteId": "p2", "duree": 30, "nom": "Op 2"},
+            ],
+        }
+    ]
+    res = planner.compute_steady_state_mix(consistances, postes)
+    assert res["success"] is True
+    assert res["total"] == 6
+    assert res["stable"] is True
+    assert "ressourcesLoad" in res
+    assert "OpA" in res["ressourcesLoad"]
+    assert res["ressourcesLoad"]["OpA"]["percent"] == 100.0
+    assert res["bottleneckPosteId"] == "OpA"
+    assert res["bottleneckNom"] == "OpA (Poste 1 + Poste 2)"
+    assert res["bottleneckPercent"] == 100.0
+
+    # Quota minimal dépassant OpA mais inférieur à chaque poste individuel
+    res_inf = planner.compute_steady_state_mix(consistances, postes, constraints={"c1": {"min": 7}})
+    assert res_inf["success"] is False
+    assert "dépassent la capacité journalière" in res_inf["error"]
+    assert "OpA" in res_inf["error"]
+
+
+def test_steady_state_mix_shared_resource_with_target_ratios():
+    """Vérifie target_ratios avec ressource partagée dans compute_steady_state_mix."""
+    planner = IdealMixPlanner()
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "07:00", "openEnd": "13:00", "ressourcePartagee": "OpA"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "IS1",
+            "operations": [
+                {"posteId": "p1", "duree": 20, "nom": "Op 1"},
+                {"posteId": "p2", "duree": 20, "nom": "Op 2"},
+            ],
+        },
+        {
+            "id": "c2",
+            "nom": "IS2",
+            "operations": [
+                {"posteId": "p1", "duree": 40, "nom": "Op 1"},
+                {"posteId": "p2", "duree": 40, "nom": "Op 2"},
+            ],
+        },
+    ]
+    res = planner.compute_steady_state_mix(consistances, postes, target_ratios={"c1": 0.5, "c2": 0.5})
+    assert res["success"] is True
+    assert res["stable"] is True
+    assert res["ressourcesLoad"]["OpA"]["usedMinutes"] <= 360.0
+    assert res["ressourcesLoad"]["OpA"]["percent"] <= 100.0
+    assert abs(res["mix"]["c1"] - res["mix"]["c2"]) <= 1
+
+
+
 
 

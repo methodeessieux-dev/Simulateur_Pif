@@ -3,7 +3,12 @@ backend/steadystate.py — Planificateur et optimisateur en régime stabilisé
 """
 
 import time
-from backend.simulator import simulator, parse_time_to_minutes
+from backend.simulator import (
+    simulator,
+    parse_time_to_minutes,
+    compute_daily_union_minutes,
+    _get_poste_ressource,
+)
 from backend.optimizer import optimizer
 
 
@@ -281,6 +286,7 @@ class SteadyStatePlanner:
                 "stats": {},
                 "isStable": True,
                 "saturationByPoste": {},
+                "saturationByRessource": {},
                 "totalAxlesSimulated": 0,
             }
 
@@ -322,12 +328,45 @@ class SteadyStatePlanner:
             }
 
         # Diagnostic de stabilité en régime permanent (flux continu multi-jours) :
-        # 1. Tous les postes doivent présenter une charge <= 100% de leur capacité d'ouverture.
+        # 1. Tous les postes et toutes les ressources partagées doivent présenter une charge <= 100%.
         # 2. Conservation du débit et encours borné :
         #    - L'encours journalier (WIP) ne doit pas diverger d'un jour sur l'autre (J >= 2)
         #    - L'intervalle de complétion des lots successifs ne doit pas dériver
+        groups: dict[str, list] = {}
+        for p in postes:
+            g_name = _get_poste_ressource(p)
+            if g_name:
+                groups.setdefault(g_name, []).append(p)
+
+        saturation_by_ressource = {}
+        for g_name, g_postes in groups.items():
+            g_pids = {p["id"] for p in g_postes}
+            g_tasks = [t for t in tasks if t["posteId"] in g_pids]
+            total_work_time = sum(t["duree"] for t in g_tasks)
+            daily_union_minutes = compute_daily_union_minutes(g_postes)
+            total_capacity_minutes = daily_union_minutes * sim_days
+            saturation_rate = (
+                int(round((total_work_time / total_capacity_minutes) * 100))
+                if total_capacity_minutes > 0
+                else 0
+            )
+            ends_after_period = any(t["end"] > total_minutes for t in g_tasks)
+            res_stable = (saturation_rate <= 100)
+
+            saturation_by_ressource[g_name] = {
+                "nom": g_name,
+                "postes": [p.get("nom", p["id"]) for p in g_postes],
+                "postesIds": [p["id"] for p in g_postes],
+                "saturationRate": saturation_rate,
+                "totalWorkTime": total_work_time,
+                "totalCapacityMinutes": total_capacity_minutes,
+                "isStable": res_stable,
+                "endsAfterPeriod": ends_after_period,
+            }
+
         all_postes_stable = all(p_info["isStable"] for p_info in saturation_by_poste.values())
-        is_stable = all_postes_stable
+        all_ressources_stable = all(r_info["isStable"] for r_info in saturation_by_ressource.values())
+        is_stable = all_postes_stable and all_ressources_stable
 
         if is_stable and total_batches > 1:
             axle_ends = {}
@@ -379,6 +418,7 @@ class SteadyStatePlanner:
             "makespan": sim_result["makespan"],
             "isStable": is_stable,
             "saturationByPoste": saturation_by_poste,
+            "saturationByRessource": saturation_by_ressource,
             "totalAxlesSimulated": len(axles_list),
         }
 

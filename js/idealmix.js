@@ -44,6 +44,28 @@ class IdealMixOptimizer {
     }
   }
 
+  _getComputeDailyUnionMinutes() {
+    if (typeof window !== 'undefined' && typeof window.computeDailyUnionMinutes === 'function') {
+      return window.computeDailyUnionMinutes;
+    }
+    if (typeof computeDailyUnionMinutes === 'function') return computeDailyUnionMinutes;
+    try {
+      const { computeDailyUnionMinutes: fn } = require('./simulator.js');
+      if (typeof fn === 'function') return fn;
+    } catch (e) {}
+    return null;
+  }
+
+  _getPosteRessource(p) {
+    if (!p) return null;
+    const raw = Object.prototype.hasOwnProperty.call(p, 'ressourcePartagee')
+      ? p.ressourcePartagee
+      : p.ressource_partagee;
+    if (raw === null || raw === undefined) return null;
+    const val = String(raw).trim();
+    return val || null;
+  }
+
   parseTimeToMinutes(str) {
     if (!str) return 0;
     if (str === '24:00') return 1440;
@@ -85,6 +107,43 @@ class IdealMixOptimizer {
       });
     });
     return loads;
+  }
+
+  computeSharedCapacities(postes, horizonDays = 1) {
+    const groups = {};
+    (postes || []).forEach(p => {
+      const gName = this._getPosteRessource(p);
+      if (gName) {
+        if (!groups[gName]) groups[gName] = [];
+        groups[gName].push(p);
+      }
+    });
+    const hDays = Math.max(0.1, parseFloat(horizonDays) || 1);
+    const computeUnion = this._getComputeDailyUnionMinutes();
+    const shared = {};
+    for (const [gName, gPostes] of Object.entries(groups)) {
+      const dailyMins = computeUnion ? computeUnion(gPostes) : 0;
+      const totalMins = Math.round(dailyMins * hDays * 10) / 10;
+      shared[gName] = {
+        nom: gName,
+        postesIds: gPostes.map(p => p.id),
+        postesNoms: gPostes.map(p => p.nom || p.id),
+        dailyMinutes: dailyMins,
+        totalMinutes: totalMins
+      };
+    }
+    return shared;
+  }
+
+  _computeGroupLoads(loads, sharedCaps) {
+    const gLoads = {};
+    for (const [cid, pLoads] of Object.entries(loads)) {
+      gLoads[cid] = {};
+      for (const [gName, gCap] of Object.entries(sharedCaps)) {
+        gLoads[cid][gName] = gCap.postesIds.reduce((sum, pid) => sum + (pLoads[pid] || 0), 0);
+      }
+    }
+    return gLoads;
   }
 
   _totalDuree(cid, consistances) {
@@ -249,6 +308,8 @@ class IdealMixOptimizer {
     const targetDays = isAuto ? 1 : Math.max(1, parseInt(horizonDays, 10) || 1);
 
     const cap1 = this.computeCapacities(postes, 1);
+    const sharedCap1 = this.computeSharedCapacities(postes, 1);
+    const groupLoads = this._computeGroupLoads(loads, sharedCap1);
     const allEnds = Object.values(cap1).map(c => c.openEnd);
     const minOpenEnd = Math.min(...allEnds, 795);
 
@@ -262,10 +323,25 @@ class IdealMixOptimizer {
       }
     }
 
+    const minLoadByGroup = {};
+    Object.keys(sharedCap1).forEach(gName => {
+      minLoadByGroup[gName] = consIds.reduce(
+        (sum, cId) => sum + minBounds[cId] * (groupLoads[cId]?.[gName] || 0),
+        0
+      );
+    });
+
     let minDaysLinear = 1;
     Object.keys(cap1).forEach(pid => {
       const capDay = cap1[pid].totalMinutesDay;
       const req = minLoadByPoste[pid];
+      if (capDay > 0 && req > 0) {
+        minDaysLinear = Math.max(minDaysLinear, Math.ceil(req / capDay));
+      }
+    });
+    Object.keys(sharedCap1).forEach(gName => {
+      const capDay = sharedCap1[gName].dailyMinutes;
+      const req = minLoadByGroup[gName];
       if (capDay > 0 && req > 0) {
         minDaysLinear = Math.max(minDaysLinear, Math.ceil(req / capDay));
       }
@@ -286,6 +362,20 @@ class IdealMixOptimizer {
           };
         }
       }
+      for (const [gName, gCap] of Object.entries(this.computeSharedCapacities(postes, targetDays))) {
+        const used = minLoadByGroup[gName] || 0;
+        const cap = gCap.totalMinutes;
+        if (used > cap) {
+          const diff = used - cap;
+          return {
+            success: false,
+            error: `Les quotas minimaux dépassent la capacité de la ressource partagée « ${gName} » sur ${targetDays} jour(s) de ${diff.toFixed(0)} minutes.`,
+            mix: {},
+            total: 0,
+            infeasiblePosteId: gName
+          };
+        }
+      }
     }
 
     let bestMix = {};
@@ -297,6 +387,13 @@ class IdealMixOptimizer {
     Object.keys(cap1).forEach(pid => {
       const capDay = cap1[pid].totalMinutesDay;
       const req = minLoadByPoste[pid];
+      if (capDay > 0 && req > 0) {
+        minDaysFloat = Math.max(minDaysFloat, req / capDay);
+      }
+    });
+    Object.keys(sharedCap1).forEach(gName => {
+      const capDay = sharedCap1[gName].dailyMinutes;
+      const req = minLoadByGroup[gName];
       if (capDay > 0 && req > 0) {
         minDaysFloat = Math.max(minDaysFloat, req / capDay);
       }
@@ -315,6 +412,7 @@ class IdealMixOptimizer {
       daysFloat = parseFloat(dPeriod.toFixed(1));
       capHorizon = dPeriod;
       const caps = this.computeCapacities(postes, dPeriod);
+      const sharedCaps = this.computeSharedCapacities(postes, dPeriod);
       const targetEnd = (dPeriod - 1) * 1440 + minOpenEnd;
 
       const simMs = (candMix) => {
@@ -354,6 +452,13 @@ class IdealMixOptimizer {
               q1MaxLin = Math.min(q1MaxLin, Math.floor((Math.max(0, rem) + 1e-9) / d1));
             }
           }
+          for (const [gName, gCap] of Object.entries(sharedCaps)) {
+            const rem = gCap.totalMinutes - q2 * (groupLoads[c2Id]?.[gName] || 0);
+            const d1 = groupLoads[c1Id]?.[gName] || 0;
+            if (d1 > 0) {
+              q1MaxLin = Math.min(q1MaxLin, Math.floor((Math.max(0, rem) + 1e-9) / d1));
+            }
+          }
           let lo = minBounds[c1Id];
           let hi = Math.max(lo, q1MaxLin);
           let bestQ1 = lo;
@@ -374,6 +479,12 @@ class IdealMixOptimizer {
             const avgD = (1.0 - targetR2) * ((loads[c1Id] && loads[c1Id][pid]) || 0) + targetR2 * ((loads[c2Id] && loads[c2Id][pid]) || 0);
             if (avgD > 0) {
               maxN = Math.min(maxN, Math.floor((capInfo.totalMinutes + 1e-9) / avgD) + 2);
+            }
+          }
+          for (const [gName, gCap] of Object.entries(sharedCaps)) {
+            const avgD = (1.0 - targetR2) * (groupLoads[c1Id]?.[gName] || 0) + targetR2 * (groupLoads[c2Id]?.[gName] || 0);
+            if (avgD > 0) {
+              maxN = Math.min(maxN, Math.floor((gCap.totalMinutes + 1e-9) / avgD) + 2);
             }
           }
 
@@ -426,6 +537,14 @@ class IdealMixOptimizer {
                 if (pct > maxRawPct) maxRawPct = pct;
               }
             }
+            for (const [gName, gCap] of Object.entries(sharedCaps)) {
+              const capM = gCap.totalMinutes;
+              if (capM > 0) {
+                const usedM = bQ1 * (groupLoads[c1Id]?.[gName] || 0) + q2 * (groupLoads[c2Id]?.[gName] || 0);
+                const pct = (usedM / capM) * 100.0;
+                if (pct > maxRawPct) maxRawPct = pct;
+              }
+            }
             const score = [
               inRatio ? 1 : 0,
               Math.round(maxRawPct * 1000) / 1000,
@@ -450,6 +569,12 @@ class IdealMixOptimizer {
             maxQ = Math.min(maxQ, Math.floor((caps[pid].totalMinutes + 1e-9) / dur));
           }
         });
+        Object.entries(sharedCaps).forEach(([gName, gCap]) => {
+          const dur = groupLoads[cid]?.[gName] || 0;
+          if (dur > 0) {
+            maxQ = Math.min(maxQ, Math.floor((gCap.totalMinutes + 1e-9) / dur));
+          }
+        });
         let lo = minBounds[cid];
         let hi = Math.max(lo, maxQ);
         let bestQ = lo;
@@ -470,7 +595,12 @@ class IdealMixOptimizer {
           for (const cid of consIds) {
             if (bestMix[cid] >= maxBounds[cid]) continue;
             const cand = { ...bestMix, [cid]: bestMix[cid] + 1 };
-            if (simMs(cand) <= targetEnd) {
+            const withinShared = Object.entries(sharedCaps).every(([gName, gCap]) => {
+              if (gCap.totalMinutes <= 0) return true;
+              const usedG = consIds.reduce((s, c) => s + cand[c] * (groupLoads[c]?.[gName] || 0), 0);
+              return usedG <= gCap.totalMinutes + 1e-9;
+            });
+            if (withinShared && simMs(cand) <= targetEnd) {
               bestMix[cid]++;
               added = true;
             }
@@ -539,8 +669,40 @@ class IdealMixOptimizer {
       };
     });
 
-    const maxPct = bottleneckId ? postesLoad[bottleneckId].percent : 0;
-    const bottleneckNom = bottleneckId ? rawCapacities[bottleneckId].nom : "";
+    let maxPct = bottleneckId ? postesLoad[bottleneckId].percent : 0;
+    let bottleneckNom = bottleneckId ? rawCapacities[bottleneckId].nom : "";
+    let bottleneckOutId = bottleneckId;
+
+    const rawSharedCaps = this.computeSharedCapacities(postes, capHorizon);
+    const ressourcesLoad = {};
+    let bottleneckRessource = null;
+    for (const [gName, gCap] of Object.entries(rawSharedCaps)) {
+      const used = parseFloat(gCap.postesIds.reduce((s, pid) => s + (usedMap[pid] || 0), 0).toFixed(1));
+      const rawCap = gCap.totalMinutes;
+      const effCap = Math.max(used, parseFloat(Number(rawCap).toFixed(1)));
+      const pct = effCap > 0 ? Math.min(100.0, parseFloat(((used / effCap) * 100).toFixed(1))) : 0;
+      const ratio = rawCap > 0 ? (used / rawCap) : 0;
+      ressourcesLoad[gName] = {
+        nom: gName,
+        postesIds: [...gCap.postesIds],
+        postesNoms: [...gCap.postesNoms],
+        usedMinutes: used,
+        capacityMinutes: effCap,
+        rawCapacityMinutes: rawCap,
+        percent: pct
+      };
+      if (ratio > maxRawRatio) {
+        maxRawRatio = ratio;
+        bottleneckRessource = gName;
+      }
+    }
+
+    if (bottleneckRessource) {
+      const rInfo = ressourcesLoad[bottleneckRessource];
+      maxPct = rInfo.percent;
+      bottleneckNom = `${bottleneckRessource} (${rInfo.postesNoms.join(' + ')})`;
+      bottleneckOutId = bottleneckRessource;
+    }
 
     const criticalClosingStr = `${String(Math.floor(minOpenEnd / 60)).padStart(2, '0')}:${String(minOpenEnd % 60).padStart(2, '0')}`;
     const daysFloatStr = Number(daysFloat).toFixed(1).replace('.', ',');
@@ -569,9 +731,10 @@ class IdealMixOptimizer {
       criticalClosingStr: criticalClosingStr,
       temporalBottleneck: "",
       bottleneckNom: bottleneckNom,
-      bottleneckPosteId: bottleneckId,
+      bottleneckPosteId: bottleneckOutId,
       bottleneckPercent: maxPct,
       postesLoad: postesLoad,
+      ressourcesLoad: ressourcesLoad,
       simResult: simRes
     };
   }
@@ -666,13 +829,18 @@ class IdealMixOptimizer {
         rates: {},
         averageLoad: 0.0,
         bottleneckPosteId: "",
+        bottleneckNom: "",
+        bottleneckPercent: 0.0,
+        ressourcesLoad: {},
         sequence: [],
         stable: false
       };
     }
 
     const caps24h = this.computeCapacities(postes, 1);
+    const sharedCaps24h = this.computeSharedCapacities(postes, 1);
     const loads = this.computeLoads(consistances);
+    const groupLoads = this._computeGroupLoads(loads, sharedCaps24h);
     const consIds = consistances.map(c => c.id);
     const arrivalMins = typeof batchArrivalTime === 'string'
       ? this.parseTimeToMinutes(batchArrivalTime)
@@ -704,6 +872,34 @@ class IdealMixOptimizer {
           rates: {},
           averageLoad: 0.0,
           bottleneckPosteId: pid,
+          bottleneckNom: capInfo.nom,
+          bottleneckPercent: 0.0,
+          ressourcesLoad: {},
+          sequence: [],
+          stable: false
+        };
+      }
+    }
+
+    for (const [gName, gCap] of Object.entries(sharedCaps24h)) {
+      const cap = gCap.totalMinutes;
+      let usedMin = 0;
+      for (const cid of consIds) {
+        usedMin += minBounds[cid] * (groupLoads[cid]?.[gName] || 0.0);
+      }
+      if (cap > 0 && usedMin > cap) {
+        const diff = usedMin - cap;
+        return {
+          success: false,
+          error: `Les quotas minimaux dépassent la capacité journalière de la ressource partagée « ${gName} » de ${diff.toFixed(0)} min.`,
+          total: 0,
+          mix: {},
+          rates: {},
+          averageLoad: 0.0,
+          bottleneckPosteId: gName,
+          bottleneckNom: `${gName} (${gCap.postesNoms.join(' + ')})`,
+          bottleneckPercent: 0.0,
+          ressourcesLoad: {},
           sequence: [],
           stable: false
         };
@@ -711,6 +907,21 @@ class IdealMixOptimizer {
     }
 
     const activePostes = Object.keys(caps24h).filter(pid => caps24h[pid].totalMinutes > 0);
+    const activeGroups = Object.keys(sharedCaps24h).filter(gName => sharedCaps24h[gName].totalMinutes > 0);
+
+    const exceedsAnyCap = (candMix) => {
+      const exceedsPoste = activePostes.some(pid => {
+        const used = consIds.reduce((s, cid) => s + candMix[cid] * (loads[cid]?.[pid] || 0.0), 0);
+        return used > caps24h[pid].totalMinutes;
+      });
+      if (exceedsPoste) return true;
+      const exceedsGroup = activeGroups.some(gName => {
+        const used = consIds.reduce((s, cid) => s + candMix[cid] * (groupLoads[cid]?.[gName] || 0.0), 0);
+        return used > sharedCaps24h[gName].totalMinutes;
+      });
+      return exceedsGroup;
+    };
+
     let bestCand = null;
     const sim = this.getSimulator();
     const ssPlanner = this._getSteadyStatePlanner();
@@ -736,10 +947,22 @@ class IdealMixOptimizer {
           avgDuree[pid] += normR[cid] * (loads[cid]?.[pid] || 0.0);
         });
       });
+      const avgGroupDuree = {};
+      activeGroups.forEach(gName => {
+        avgGroupDuree[gName] = 0;
+        consIds.forEach(cid => {
+          avgGroupDuree[gName] += normR[cid] * (groupLoads[cid]?.[gName] || 0.0);
+        });
+      });
 
       const staticLimits = activePostes
         .filter(pid => avgDuree[pid] > 0)
         .map(pid => Math.floor(caps24h[pid].totalMinutes / avgDuree[pid]));
+      activeGroups.forEach(gName => {
+        if (avgGroupDuree[gName] > 0) {
+          staticLimits.push(Math.floor(sharedCaps24h[gName].totalMinutes / avgGroupDuree[gName]));
+        }
+      });
       staticLimits.push(100);
       const maxNStatic = Math.min(...staticLimits);
 
@@ -769,12 +992,7 @@ class IdealMixOptimizer {
           continue;
         }
 
-        const exceedsCap = activePostes.some(pid => {
-          let used = 0;
-          consIds.forEach(cid => { used += candMix[cid] * (loads[cid]?.[pid] || 0.0); });
-          return used > caps24h[pid].totalMinutes;
-        });
-        if (exceedsCap) continue;
+        if (exceedsAnyCap(candMix)) continue;
 
         if (ssPlanner && typeof ssPlanner.simulateMultiDay === 'function') {
           const simResMulti = ssPlanner.simulateMultiDay(candMix, 24, postes, consistances, 3);
@@ -810,29 +1028,30 @@ class IdealMixOptimizer {
           .filter(pid => (loads[c1Id]?.[pid] || 0.0) > 0)
           .map(pid => Math.floor(caps24h[pid].totalMinutes / loads[c1Id][pid]));
         c1Limits.push(50);
-        const q1Max = Math.min(maxBounds[c1Id], Math.max(...c1Limits));
+        let q1Max = Math.min(maxBounds[c1Id], Math.max(...c1Limits));
 
         const c2Limits = activePostes
           .filter(pid => (loads[c2Id]?.[pid] || 0.0) > 0)
           .map(pid => Math.floor(caps24h[pid].totalMinutes / loads[c2Id][pid]));
         c2Limits.push(50);
-        const q2Max = Math.min(maxBounds[c2Id], Math.max(...c2Limits));
+        let q2Max = Math.min(maxBounds[c2Id], Math.max(...c2Limits));
+
+        activeGroups.forEach(gName => {
+          const gD1 = groupLoads[c1Id]?.[gName] || 0.0;
+          const gD2 = groupLoads[c2Id]?.[gName] || 0.0;
+          if (gD1 > 0) q1Max = Math.min(q1Max, Math.floor(sharedCaps24h[gName].totalMinutes / gD1));
+          if (gD2 > 0) q2Max = Math.min(q2Max, Math.floor(sharedCaps24h[gName].totalMinutes / gD2));
+        });
 
         for (let q1 = baseMins[c1Id]; q1 <= q1Max; q1++) {
           for (let q2 = baseMins[c2Id]; q2 <= q2Max; q2++) {
             const cand = { [c1Id]: q1, [c2Id]: q2 };
-            let exceeds = false;
+            if (exceedsAnyCap(cand)) continue;
             let phi = 0;
             for (const pid of activePostes) {
               const used = q1 * (loads[c1Id]?.[pid] || 0.0) + q2 * (loads[c2Id]?.[pid] || 0.0);
-              const cap = caps24h[pid].totalMinutes;
-              if (used > cap) {
-                exceeds = true;
-                break;
-              }
-              phi += (used / cap);
+              phi += (used / caps24h[pid].totalMinutes);
             }
-            if (exceeds) continue;
             phi += 1e-4 * (q1 + q2);
             candidates.push({ phi, cand });
           }
@@ -843,27 +1062,28 @@ class IdealMixOptimizer {
           .filter(pid => (loads[cid]?.[pid] || 0.0) > 0)
           .map(pid => Math.floor(caps24h[pid].totalMinutes / loads[cid][pid]));
         cLimits.push(50);
-        const qMax = Math.min(maxBounds[cid], Math.max(...cLimits));
+        let qMax = Math.min(maxBounds[cid], Math.max(...cLimits));
+
+        activeGroups.forEach(gName => {
+          const gD = groupLoads[cid]?.[gName] || 0.0;
+          if (gD > 0) qMax = Math.min(qMax, Math.floor(sharedCaps24h[gName].totalMinutes / gD));
+        });
 
         for (let q = baseMins[cid]; q <= qMax; q++) {
           const cand = { [cid]: q };
-          let exceeds = false;
+          if (exceedsAnyCap(cand)) continue;
           let phi = 0;
           for (const pid of activePostes) {
             const used = q * (loads[cid]?.[pid] || 0.0);
-            const cap = caps24h[pid].totalMinutes;
-            if (used > cap) {
-              exceeds = true;
-              break;
-            }
-            phi += (used / cap);
+            phi += (used / caps24h[pid].totalMinutes);
           }
-          if (exceeds) continue;
           phi += 1e-4 * q;
           candidates.push({ phi, cand });
         }
       } else {
-        candidates.push({ phi: 0.0, cand: { ...baseMins } });
+        if (!exceedsAnyCap(baseMins)) {
+          candidates.push({ phi: 0.0, cand: { ...baseMins } });
+        }
       }
 
       candidates.sort((a, b) => b.phi - a.phi);
@@ -899,6 +1119,7 @@ class IdealMixOptimizer {
 
     const rates = {};
     const postesLoad = {};
+    const rawPosteRatios = {};
     for (const [pid, capInfo] of Object.entries(caps24h)) {
       const cap = capInfo.totalMinutes;
       let used = 0;
@@ -907,6 +1128,7 @@ class IdealMixOptimizer {
       }
       const pct = cap > 0 ? parseFloat(((used / cap) * 100).toFixed(1)) : 0.0;
       rates[pid] = pct;
+      rawPosteRatios[pid] = cap > 0 ? (used / cap) : 0.0;
       postesLoad[pid] = {
         nom: capInfo.nom,
         usedMinutes: parseFloat(used.toFixed(1)),
@@ -925,9 +1147,39 @@ class IdealMixOptimizer {
     let bnId = "";
     if (activePostes.length > 0) {
       bnId = activePostes.reduce(
-        (best, pid) => (rates[pid] || 0) > (rates[best] || 0) ? pid : best,
+        (best, pid) => (rawPosteRatios[pid] || 0) > (rawPosteRatios[best] || 0) ? pid : best,
         activePostes[0]
       );
+    }
+    let maxBnRatio = bnId ? (rawPosteRatios[bnId] || 0) : -1.0;
+    let bnPct = bnId ? (rates[bnId] || 0.0) : 0.0;
+    let bnNom = bnId ? caps24h[bnId].nom : "";
+
+    const ressourcesLoad = {};
+    const resRates = {};
+    for (const [gName, gCap] of Object.entries(sharedCaps24h)) {
+      const cap = gCap.totalMinutes;
+      let used = 0;
+      for (const cid of consIds) {
+        used += (bestCand[cid] || 0) * (groupLoads[cid]?.[gName] || 0.0);
+      }
+      const pct = cap > 0 ? parseFloat(((used / cap) * 100).toFixed(1)) : 0.0;
+      const ratio = cap > 0 ? (used / cap) : 0.0;
+      resRates[gName] = pct;
+      ressourcesLoad[gName] = {
+        nom: gName,
+        postesIds: [...gCap.postesIds],
+        postesNoms: [...gCap.postesNoms],
+        usedMinutes: parseFloat(used.toFixed(1)),
+        capacityMinutes: cap,
+        percent: pct
+      };
+      if (ratio > maxBnRatio) {
+        maxBnRatio = ratio;
+        bnId = gName;
+        bnPct = pct;
+        bnNom = `${gName} (${gCap.postesNoms.join(' + ')})`;
+      }
     }
 
     let stable = false;
@@ -936,12 +1188,14 @@ class IdealMixOptimizer {
       stable = Boolean(
         simMultiFinal && simMultiFinal.isStable
         && activePostes.every(pid => (rates[pid] || 0) <= 100.0)
+        && activeGroups.every(gName => (resRates[gName] || 0) <= 100.0)
         && tot > 0
       );
     } else {
       stable = (realMs <= arrivalMins + 1440)
         && (totalBlocage <= 20)
         && activePostes.every(pid => (rates[pid] || 0) <= 100.0)
+        && activeGroups.every(gName => (resRates[gName] || 0) <= 100.0)
         && tot > 0;
     }
 
@@ -952,9 +1206,12 @@ class IdealMixOptimizer {
       rates: rates,
       averageLoad: avgLoad,
       bottleneckPosteId: bnId,
+      bottleneckNom: bnNom,
+      bottleneckPercent: bnPct,
       sequence: seq,
       stable: stable,
       postesLoad: postesLoad,
+      ressourcesLoad: ressourcesLoad,
       makespan: realMs,
       totalBlocage: totalBlocage
     };
