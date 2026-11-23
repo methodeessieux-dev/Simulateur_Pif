@@ -135,6 +135,18 @@ class SteadyStatePlanner:
                 norm_t["blocageSegments"] = normalized_blocage_segments
                 norm_t["blocage"] = sum(be - bs for bs, be in normalized_blocage_segments)
 
+                # Normalisation des segments d'usinage (ressources partagées) dans la fenêtre [base, base+1440]
+                if isinstance(t.get("workSegments"), list):
+                    normalized_work_segments = []
+                    for ws, we in t["workSegments"]:
+                        ns = max(base_minutes, ws - day_start + base_minutes)
+                        ne = min(base_minutes + 1440, we - day_start + base_minutes)
+                        if ne > ns:
+                            normalized_work_segments.append([ns, ne])
+                    norm_t["workSegments"] = normalized_work_segments
+                    if normalized_work_segments:
+                        norm_t["duree"] = sum(ne - ns for ns, ne in normalized_work_segments)
+
                 # openStart/openEnd réels du poste conservés : fins de poste respectées + hachures de fermeture
 
                 normalized_tasks.append(norm_t)

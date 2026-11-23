@@ -559,6 +559,8 @@ class IdealMixPlanner:
                 max_raw_ratio = ratio
                 bottleneck_id = pid
 
+        true_max_poste_ratio = max(raw_ratios.values(), default=0.0)
+
         if (
             "p3" in raw_capacities
             and raw_capacities["p3"]["nom"] == "Remontage"
@@ -591,12 +593,14 @@ class IdealMixPlanner:
         raw_shared_caps = self.compute_shared_capacities(postes, cap_horizon)
         ressources_load = {}
         bottleneck_ressource = None
+        max_res_ratio = -1.0
         for g_name, g_cap in raw_shared_caps.items():
-            used = round(sum(used_map.get(pid, 0.0) for pid in g_cap["postesIds"]), 1)
+            used_raw = sum(used_map.get(pid, 0.0) for pid in g_cap["postesIds"])
+            used = round(used_raw, 1)
             raw_cap = g_cap["total_minutes"]
             eff_cap = max(used, round(raw_cap, 1))
             pct = min(100.0, round((used / eff_cap * 100.0) if eff_cap > 0 else 0.0, 1))
-            ratio = (used / raw_cap) if raw_cap > 0 else 0.0
+            ratio = (used_raw / raw_cap) if raw_cap > 0 else 0.0
             ressources_load[g_name] = {
                 "nom": g_name,
                 "postesIds": list(g_cap["postesIds"]),
@@ -606,8 +610,8 @@ class IdealMixPlanner:
                 "rawCapacityMinutes": raw_cap,
                 "percent": pct,
             }
-            if ratio > max_raw_ratio:
-                max_raw_ratio = ratio
+            if ratio > max(true_max_poste_ratio, max_res_ratio):
+                max_res_ratio = ratio
                 bottleneck_ressource = g_name
 
         if bottleneck_ressource:

@@ -355,3 +355,53 @@ def test_ideal_mix_shared_resource_two_consistances_caps_and_bottleneck():
     assert "OpA" in res["bottleneckNom"]
     assert res["bottleneckPercent"] == res["ressourcesLoad"]["OpA"]["percent"]
 
+
+def test_shared_resource_remontage_tiebreaker_does_not_lower_poste_ceiling():
+    """Remontage à 88.6% (tie-breaker <=1% sous p1 à 89.5%) ne doit pas laisser OpA à 89.0% voler le goulot."""
+    planner = IdealMixPlanner()
+    postes = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "openStart": "06:00", "openEnd": "22:40"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "06:00", "openEnd": "22:40", "ressourcePartagee": "OpA"},
+        {"id": "p3", "nom": "Remontage", "emplacements": 1, "openStart": "06:00", "openEnd": "22:40"},
+        {"id": "p4", "nom": "Poste 4", "emplacements": 1, "openStart": "06:00", "openEnd": "22:40", "ressourcePartagee": "OpA"},
+    ]
+    consistances = [
+        {"id": "c1", "nom": "C1", "operations": [{"posteId": "p1", "duree": 895, "nom": "Op 1"}]},
+        {
+            "id": "c2",
+            "nom": "C2",
+            "operations": [
+                {"posteId": "p2", "duree": 445, "nom": "Op 2"},
+                {"posteId": "p4", "duree": 445, "nom": "Op 4"},
+            ],
+        },
+        {"id": "c3", "nom": "C3", "operations": [{"posteId": "p3", "duree": 886, "nom": "Op 3"}]},
+    ]
+    constraints = {"c1": {"min": 1, "max": 1}, "c2": {"min": 1, "max": 1}, "c3": {"min": 1, "max": 1}}
+    res = planner.compute_ideal_mix(consistances, postes, constraints, horizon_days=1)
+    assert res["success"] is True
+    assert res["postesLoad"]["p1"]["percent"] == 89.5
+    assert res["postesLoad"]["p3"]["percent"] == 88.6
+    assert res["ressourcesLoad"]["OpA"]["percent"] == 89.0
+    assert res["bottleneckPosteId"] != "OpA"
+    assert res["bottleneckPosteId"] == "p3"
+
+    # Si OpA dépasse réellement le max de tous les postes (90.0% > 89.5%), OpA devient bien goulot
+    consistances_high = [
+        consistances[0],
+        {
+            "id": "c2",
+            "nom": "C2",
+            "operations": [
+                {"posteId": "p2", "duree": 450, "nom": "Op 2"},
+                {"posteId": "p4", "duree": 450, "nom": "Op 4"},
+            ],
+        },
+        consistances[2],
+    ]
+    res_high = planner.compute_ideal_mix(consistances_high, postes, constraints, horizon_days=1)
+    assert res_high["success"] is True
+    assert res_high["ressourcesLoad"]["OpA"]["percent"] == 90.0
+    assert res_high["bottleneckPosteId"] == "OpA"
+
+

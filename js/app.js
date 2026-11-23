@@ -171,12 +171,16 @@ class App {
       return;
     }
     const groupCounts = {};
+    const normRes = p => (p.ressourcePartagee && String(p.ressourcePartagee).trim()) || null;
     postes.forEach(p => {
-      if (p.ressourcePartagee) {
-        groupCounts[p.ressourcePartagee] = (groupCounts[p.ressourcePartagee] || 0) + 1;
+      const res = normRes(p);
+      if (res) {
+        groupCounts[res] = (groupCounts[res] || 0) + 1;
       }
     });
-    list.innerHTML = postes.map((p, i) => `
+    list.innerHTML = postes.map((p, i) => {
+      const res = normRes(p);
+      return `
       <div class="config-item poste-item" data-id="${p.id}">
         <div class="config-item-icon poste-icon">${i + 1}</div>
         <div class="poste-inline-fields" style="flex-wrap:wrap">
@@ -205,13 +209,13 @@ class App {
             <label class="poste-ressource-label">👤</label>
             <input class="poste-inline-ressource" data-id="${p.id}" type="text"
               list="ressources-datalist" maxlength="100"
-              value="${this._escapeHtml(p.ressourcePartagee || '')}"
+              value="${this._escapeHtml(res || '')}"
               placeholder="Dédié" title="Personne ou groupe de ressource partagée (laisser vide = dédié)">
           </div>
           <span class="badge-tampon" data-id="${p.id}" title="Cliquer pour modifier la capacité tampon">
             📦 Tampon: ${p.capaciteTampon !== null && p.capaciteTampon !== undefined ? p.capaciteTampon : 'Illimité'}
           </span>
-          ${p.ressourcePartagee ? `<span class="badge-ressource" title="Ressource partagée entre ${groupCounts[p.ressourcePartagee]} poste(s)">👤 ${this._escapeHtml(p.ressourcePartagee)} (${groupCounts[p.ressourcePartagee]})</span>` : ''}
+          ${res ? `<span class="badge-ressource" title="Ressource partagée entre ${groupCounts[res]} poste(s)">👤 ${this._escapeHtml(res)} (${groupCounts[res]})</span>` : ''}
         </div>
         <div class="config-item-actions">
           <button class="btn-icon poste-up" data-id="${p.id}" title="Monter" ${i === 0 ? 'disabled' : ''}>▲</button>
@@ -219,7 +223,8 @@ class App {
           <button class="btn-icon danger delete-poste" data-id="${p.id}" title="Supprimer">🗑️</button>
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
 
     // Sauvegarde inline à la perte de focus ou changement
     list.querySelectorAll('.poste-inline-nom').forEach(input => {
@@ -1672,7 +1677,7 @@ class App {
       if (breakdownEl) {
         breakdownEl.innerHTML = `
           <div style="padding:14px; background:var(--lf-danger-bg, #fee2e2); border:1px solid rgba(220,38,38,0.25); border-radius:var(--radius-sm, 6px); color:var(--lf-danger, #dc2626); font-size:0.85rem; line-height:1.4;">
-            ⚠️ <b>Contraintes irréalisables :</b><br>${mixResult?.error || 'Les capacités des postes ou des stocks tampons sont dépassées.'}
+            ⚠️ <b>Contraintes irréalisables :</b><br>${this._escapeHtml(mixResult?.error || 'Les capacités des postes ou des stocks tampons sont dépassées.')}
           </div>
         `;
       }
@@ -1775,7 +1780,12 @@ class App {
     // Diagnostic goulot d'étranglement temporel et matériel
     if (alertEl) {
       if (isSteadyState) {
-        const bnPoste = postes.find(p => p.id === mixResult.bottleneckPosteId);
+        const isRessourceBn = Boolean(
+          mixResult.ressourcesLoad
+          && mixResult.bottleneckPosteId
+          && Object.prototype.hasOwnProperty.call(mixResult.ressourcesLoad, mixResult.bottleneckPosteId)
+        );
+        const bnPoste = isRessourceBn ? null : postes.find(p => p.id === mixResult.bottleneckPosteId);
         const bnNom = bnPoste ? bnPoste.nom : (mixResult.bottleneckNom || mixResult.bottleneckPosteId || 'Inconnu');
         const bnPct = (bnPoste && mixResult.rates && mixResult.bottleneckPosteId)
           ? mixResult.rates[mixResult.bottleneckPosteId]

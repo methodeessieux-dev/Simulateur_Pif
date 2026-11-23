@@ -154,7 +154,7 @@ class GanttRenderer {
         configuredMaxSlot,
         ...(this.tasks || []).filter(t => t.posteId === poste.id).map(t => t.slotIdx)
       );
-      const resName = poste.ressourcePartagee || null;
+      const resName = (poste.ressourcePartagee && String(poste.ressourcePartagee).trim()) || null;
       for (let s = 0; s <= maxSlot; s++) {
         rows.push({
           posteId: poste.id,

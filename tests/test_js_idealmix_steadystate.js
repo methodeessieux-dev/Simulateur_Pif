@@ -231,6 +231,237 @@ function runSharedResourceTests() {
   assert.deepStrictEqual(multiUnstable.saturationByPoste, pyOut.multi_unstable.saturationByPoste);
   assert.deepStrictEqual(multiUnstable.saturationByRessource, pyOut.multi_unstable.saturationByRessource);
   console.log('SHARED TEST 5 (Python <-> JS parity) PASSED !');
+
+  // 6. Day 3 workSegments normalization with shared resource & J2/J3 + J3/J4 boundaries
+  const postesBoundary = [
+    { id: 'p1', nom: 'Poste 1', emplacements: 1, openStart: '22:00', openEnd: '24:00', ressourcePartagee: 'OpA' },
+    { id: 'p2', nom: 'Poste 2', emplacements: 1, openStart: '00:00', openEnd: '23:50', ressourcePartagee: 'OpA' }
+  ];
+  const consBoundary = [
+    {
+      id: 'c1',
+      nom: 'IS1',
+      operations: [
+        { posteId: 'p1', duree: 90, nom: 'Op 1' },
+        { posteId: 'p2', duree: 60, nom: 'Op 2' }
+      ]
+    }
+  ];
+  const hoursBoundary = ssp.calculateIdealHours([], postesBoundary, consBoundary, '00:00', true, false, { c1: 1 }, 3);
+  assert.strictEqual(hoursBoundary.day, 3);
+  assert.strictEqual(hoursBoundary.tasks.length, 3);
+  for (const t of hoursBoundary.tasks) {
+    assert(t.start >= 0 && t.start < t.end && t.end <= 1440, `Task bounds invalid: [${t.start}, ${t.end}]`);
+    assert(Array.isArray(t.workSegments) && t.workSegments.length > 0, 'workSegments must be non-empty');
+    for (const [ws, we] of t.workSegments) {
+      assert(ws >= 0 && ws < we && we <= 1440, `workSegment out of [0, 1440]: [${ws}, ${we}]`);
+      assert(ws >= t.start && we <= t.end, `workSegment [${ws}, ${we}] outside [${t.start}, ${t.end}]`);
+    }
+    const segSum = t.workSegments.reduce((s, seg) => s + (seg[1] - seg[0]), 0);
+    assert.strictEqual(t.duree, segSum, `duree ${t.duree} must equal sum(workSegments)=${segSum}`);
+  }
+  const tJ2J3 = hoursBoundary.tasks.find(t => t.posteId === 'p2' && t.start === 0);
+  assert(tJ2J3, 'Must find straddling J2/J3 task');
+  assert.strictEqual(tJ2J3.end, 40);
+  assert.deepStrictEqual(tJ2J3.workSegments, [[0, 40]]);
+  assert.strictEqual(tJ2J3.duree, 40);
+
+  const tJ3J4 = hoursBoundary.tasks.find(t => t.posteId === 'p2' && t.start === 1410);
+  assert(tJ3J4, 'Must find straddling J3/J4 task');
+  assert.strictEqual(tJ3J4.end, 1440);
+  assert.deepStrictEqual(tJ3J4.workSegments, [[1410, 1430]]);
+  assert.strictEqual(tJ3J4.duree, 20);
+
+  const postesStd = [
+    { id: 'p1', nom: 'Poste 1', emplacements: 1, openStart: '06:00', openEnd: '14:00', ressourcePartagee: 'OpA' },
+    { id: 'p2', nom: 'Poste 2', emplacements: 1, openStart: '06:00', openEnd: '18:00', ressourcePartagee: 'OpA' }
+  ];
+  const consStd = [
+    {
+      id: 'c1',
+      nom: 'IS1',
+      operations: [
+        { posteId: 'p1', duree: 30, nom: 'Op 1' },
+        { posteId: 'p2', duree: 45, nom: 'Op 2' }
+      ]
+    }
+  ];
+  const hoursStd = ssp.calculateIdealHours([], postesStd, consStd, '06:00', true, false, { c1: 4 }, 3);
+  assert.strictEqual(hoursStd.day, 3);
+  assert(hoursStd.tasks.length > 0);
+  for (const t of hoursStd.tasks) {
+    assert(t.start >= 360 && t.start < t.end && t.end <= 1800);
+    assert(Array.isArray(t.workSegments) && t.workSegments.length > 0);
+    for (const [ws, we] of t.workSegments) {
+      assert(ws >= 360 && ws < we && we <= 1800, `workSegment out of [360, 1800]: [${ws}, ${we}]`);
+      assert(ws >= t.start && we <= t.end);
+    }
+    const segSum = t.workSegments.reduce((s, seg) => s + (seg[1] - seg[0]), 0);
+    assert.strictEqual(t.duree, segSum);
+  }
+  console.log('SHARED TEST 6 (Day 3 workSegments normalization) PASSED !');
+
+  // 7. Remontage tie-breaker must not lower ceiling below true max poste ratio (89.5% vs OpA 89.0%)
+  const postesRem = [
+    { id: 'p1', nom: 'Poste 1', emplacements: 1, openStart: '06:00', openEnd: '22:40' },
+    { id: 'p2', nom: 'Poste 2', emplacements: 1, openStart: '06:00', openEnd: '22:40', ressourcePartagee: 'OpA' },
+    { id: 'p3', nom: 'Remontage', emplacements: 1, openStart: '06:00', openEnd: '22:40' },
+    { id: 'p4', nom: 'Poste 4', emplacements: 1, openStart: '06:00', openEnd: '22:40', ressourcePartagee: 'OpA' }
+  ];
+  const consRem = [
+    { id: 'c1', nom: 'C1', operations: [{ posteId: 'p1', duree: 895, nom: 'Op 1' }] },
+    { id: 'c2', nom: 'C2', operations: [{ posteId: 'p2', duree: 445, nom: 'Op 2' }, { posteId: 'p4', duree: 445, nom: 'Op 4' }] },
+    { id: 'c3', nom: 'C3', operations: [{ posteId: 'p3', duree: 886, nom: 'Op 3' }] }
+  ];
+  const remConstraints = { c1: { min: 1, max: 1 }, c2: { min: 1, max: 1 }, c3: { min: 1, max: 1 } };
+  const resRem = planner.computeIdealMix(consRem, postesRem, remConstraints, 1);
+  assert.strictEqual(resRem.success, true);
+  assert.strictEqual(resRem.postesLoad.p1.percent, 89.5);
+  assert.strictEqual(resRem.postesLoad.p3.percent, 88.6);
+  assert.strictEqual(resRem.ressourcesLoad.OpA.percent, 89.0);
+  assert.notStrictEqual(resRem.bottleneckPosteId, 'OpA', 'OpA at 89.0% must NOT steal bottleneck when p1 is at 89.5%');
+  assert.strictEqual(resRem.bottleneckPosteId, 'p3');
+
+  const consRemHigh = [
+    consRem[0],
+    { id: 'c2', nom: 'C2', operations: [{ posteId: 'p2', duree: 450, nom: 'Op 2' }, { posteId: 'p4', duree: 450, nom: 'Op 4' }] },
+    consRem[2]
+  ];
+  const resRemHigh = planner.computeIdealMix(consRemHigh, postesRem, remConstraints, 1);
+  assert.strictEqual(resRemHigh.ressourcesLoad.OpA.percent, 90.0);
+  assert.strictEqual(resRemHigh.bottleneckPosteId, 'OpA');
+
+  const pyFixCode = [
+    'import json, sys',
+    'from backend.idealmix import IdealMixPlanner',
+    'from backend.steadystate import steady_state_planner',
+    'd = json.load(sys.stdin)',
+    'p = IdealMixPlanner()',
+    'out = {',
+    '  "hb": steady_state_planner.calculate_ideal_hours([], d["postesBoundary"], d["consBoundary"], "00:00", True, False, {"c1": 1}, 3),',
+    '  "hs": steady_state_planner.calculate_ideal_hours([], d["postesStd"], d["consStd"], "06:00", True, False, {"c1": 4}, 3),',
+    '  "rem": p.compute_ideal_mix(d["consRem"], d["postesRem"], d["remConstraints"], horizon_days=1),',
+    '  "rem_high": p.compute_ideal_mix(d["consRemHigh"], d["postesRem"], d["remConstraints"], horizon_days=1),',
+    '}',
+    'print(json.dumps(out))'
+  ].join('\n');
+  const pyFixOut = JSON.parse(execFileSync('python', ['-c', pyFixCode], {
+    input: JSON.stringify({ postesBoundary, consBoundary, postesStd, consStd, postesRem, consRem, consRemHigh, remConstraints }),
+    encoding: 'utf8',
+    cwd: path.join(__dirname, '..')
+  }));
+  const projTasks = list => list.map(t => ({
+    posteId: t.posteId, start: t.start, end: t.end, duree: t.duree, workSegments: t.workSegments
+  }));
+  assert.deepStrictEqual(projTasks(hoursBoundary.tasks), projTasks(pyFixOut.hb.tasks), 'Day 3 boundary tasks parity');
+  assert.deepStrictEqual(projTasks(hoursStd.tasks), projTasks(pyFixOut.hs.tasks), 'Day 3 std tasks parity');
+  assert.strictEqual(resRem.bottleneckPosteId, pyFixOut.rem.bottleneckPosteId);
+  assert.strictEqual(resRem.bottleneckNom, pyFixOut.rem.bottleneckNom);
+  assert.strictEqual(resRem.bottleneckPercent, pyFixOut.rem.bottleneckPercent);
+  assert.deepStrictEqual(resRem.postesLoad, pyFixOut.rem.postesLoad);
+  assert.deepStrictEqual(resRem.ressourcesLoad, pyFixOut.rem.ressourcesLoad);
+  assert.strictEqual(resRemHigh.bottleneckPosteId, pyFixOut.rem_high.bottleneckPosteId);
+  console.log('SHARED TEST 7 (Remontage tie-breaker & shared resource bottleneck + parity) PASSED !');
+
+  // 8. UI security & hygiene: XSS on mixResult.error, bottleneckPosteId vs ressourcesLoad collision, trim ressourcePartagee
+  const vm = require('vm');
+  const { GanttRenderer } = require('../js/gantt.js');
+  const makeMockEl = () => ({
+    innerHTML: '',
+    textContent: '',
+    style: {},
+    disabled: false,
+    value: '',
+    children: [],
+    appendChild(c) { this.children.push(c); return c; },
+    querySelectorAll() { return []; },
+    addEventListener() {}
+  });
+  const domMap = {
+    'ideal-mix-total-qty': makeMockEl(),
+    'ideal-mix-total-sub': makeMockEl(),
+    'ideal-mix-period-badge': makeMockEl(),
+    'ideal-mix-endtime-badge': makeMockEl(),
+    'ideal-mix-endtime-text': makeMockEl(),
+    'ideal-mix-breakdown-list': makeMockEl(),
+    'ideal-mix-bottleneck-alert': makeMockEl(),
+    'ideal-mix-postes-load-list': makeMockEl(),
+    'btn-apply-and-simulate-mix': makeMockEl(),
+    'btn-apply-steadystate-mix': makeMockEl(),
+    'ideal-mix-heijunka-container': makeMockEl(),
+    'postes-list': makeMockEl(),
+    'ressources-datalist': makeMockEl()
+  };
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'app.js'), 'utf8');
+  const sandbox = {
+    window: {
+      addEventListener() {},
+      idealMixOptimizer: { mode: 'steadystate', renderHeijunkaRibbon() {} }
+    },
+    document: {
+      getElementById: (id) => domMap[id] || null,
+      createElement: () => makeMockEl()
+    },
+    console,
+    setTimeout,
+    clearTimeout
+  };
+  vm.runInNewContext(appSrc + '\nthis.__App = App;', sandbox);
+  const appInstance = Object.create(sandbox.__App.prototype);
+
+  // 8a. XSS on mixResult.error
+  appInstance._renderIdealMixResults({ success: false, error: '<img src=x onerror=alert(1)>' }, [], []);
+  assert(!domMap['ideal-mix-breakdown-list'].innerHTML.includes('<img '), 'mixResult.error must be HTML-escaped');
+  assert(domMap['ideal-mix-breakdown-list'].innerHTML.includes('&lt;img src=x onerror=alert(1)&gt;'));
+
+  // 8b. Collision bottleneckPosteId === 'p1' when 'p1' is a shared resource key in ressourcesLoad
+  const postesCollision = [
+    { id: 'p1', nom: 'Poste Un', emplacements: 1 },
+    { id: 'p2', nom: 'Poste Deux', emplacements: 1 }
+  ];
+  appInstance._renderIdealMixResults(
+    {
+      success: true,
+      total: 10,
+      mix: {},
+      rates: { p1: 50, p2: 50 },
+      averageLoad: 50,
+      bottleneckPosteId: 'p1',
+      bottleneckNom: 'p1 (Poste Un + Poste Deux)',
+      bottleneckPercent: 95,
+      postesLoad: { p1: { percent: 50, usedMinutes: 100, capacityMinutes: 200, emplacements: 1 }, p2: { percent: 50, usedMinutes: 100, capacityMinutes: 200, emplacements: 1 } },
+      ressourcesLoad: { p1: { nom: 'p1', postesNoms: ['Poste Un', 'Poste Deux'], percent: 95, usedMinutes: 190, capacityMinutes: 200 } },
+      sequence: []
+    },
+    [],
+    postesCollision
+  );
+  const alertHtml = domMap['ideal-mix-bottleneck-alert'].innerHTML;
+  assert(alertHtml.includes('p1 (Poste Un + Poste Deux)'), `Expected resource bottleneckNom, got: ${alertHtml}`);
+  assert(alertHtml.includes('95%'), `Expected resource percent 95%, got: ${alertHtml}`);
+
+  // 8c. Trim ressourcePartagee in App._renderPostes & GanttRenderer._buildRows
+  const trimPostes = [
+    { id: 'p1', nom: 'P1', emplacements: 1, ressourcePartagee: '  OpA  ' },
+    { id: 'p2', nom: 'P2', emplacements: 1, ressourcePartagee: 'OpA' },
+    { id: 'p3', nom: 'P3', emplacements: 1, ressourcePartagee: '   ' }
+  ];
+  appInstance.cfg = { getPostes: () => trimPostes };
+  appInstance._bindPostesEvents = () => {};
+  appInstance._renderPostes();
+  assert(domMap['postes-list'].innerHTML.includes('👤 OpA (2)'), 'groupCounts must count trimmed OpA as 2');
+  assert(!domMap['postes-list'].innerHTML.includes('undefined'), 'groupCounts lookup must never produce undefined');
+
+  const ganttRows = GanttRenderer.prototype._buildRows.call({
+    postes: trimPostes,
+    tasks: [],
+    _getPosteOpeningBounds: () => ({ openStart: 0, openEnd: 1440 })
+  });
+  assert.strictEqual(ganttRows[0].ressourcePartagee, 'OpA');
+  assert.strictEqual(ganttRows[0].label, 'P1 (👤 OpA)');
+  assert.strictEqual(ganttRows[2].ressourcePartagee, null);
+  assert.strictEqual(ganttRows[2].label, 'P3');
+  console.log('SHARED TEST 8 (UI XSS, collision & trim hygiene) PASSED !');
 }
 
 if (process.argv.includes('--shared')) {

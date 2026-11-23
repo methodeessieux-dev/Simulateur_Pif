@@ -479,6 +479,82 @@ def test_steady_state_mix_shared_resource_with_target_ratios():
     assert abs(res["mix"]["c1"] - res["mix"]["c2"]) <= 1
 
 
+def test_steady_state_shared_resource_day3_work_segments():
+    """Jour 3 (steady_state_day=3) normalise workSegments et duree dans [base, base+1440], y compris à cheval sur J2/J3 et J3/J4."""
+    # Cas 1 : Fenêtre 00:00 -> 24:00 (base=0) avec tâche coupée à minuit à cheval sur J2/J3 et tâche à cheval sur J3/J4
+    postes_boundary = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "openStart": "22:00", "openEnd": "24:00", "ressourcePartagee": "OpA"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "00:00", "openEnd": "23:50", "ressourcePartagee": "OpA"},
+    ]
+    cons_boundary = [
+        {
+            "id": "c1",
+            "nom": "IS1",
+            "operations": [
+                {"posteId": "p1", "duree": 90, "nom": "Op 1"},
+                {"posteId": "p2", "duree": 60, "nom": "Op 2"},
+            ],
+        }
+    ]
+    res_b = steady_state_planner.calculate_ideal_hours(
+        [], postes_boundary, cons_boundary,
+        start_hour_str="00:00", freeze_start_hour=True, auto_preload=False,
+        target_obj={"c1": 1}, steady_state_day=3,
+    )
+    assert res_b["day"] == 3
+    assert len(res_b["tasks"]) == 3
+    for t in res_b["tasks"]:
+        assert 0 <= t["start"] < t["end"] <= 1440
+        assert isinstance(t.get("workSegments"), list) and len(t["workSegments"]) > 0
+        for ws, we in t["workSegments"]:
+            assert 0 <= ws < we <= 1440, f"workSegment hors [0, 1440]: [{ws}, {we}]"
+            assert t["start"] <= ws and we <= t["end"], f"workSegment [{ws}, {we}] hors [{t['start']}, {t['end']}]"
+        assert t["duree"] == sum(we - ws for ws, we in t["workSegments"])
+
+    # La tâche p2 héritée de J2 (segments [2850, 2870] sur J2 et [2880, 2920] sur J3) -> [0, 40] avec duree=40
+    t_j2_j3 = next(t for t in res_b["tasks"] if t["posteId"] == "p2" and t["start"] == 0)
+    assert t_j2_j3["end"] == 40
+    assert t_j2_j3["workSegments"] == [[0, 40]]
+    assert t_j2_j3["duree"] == 40
+
+    # La tâche p2 à cheval sur J3/J4 ([4290, 4310] sur J3 et [4320, 4360] sur J4) -> [1410, 1430] avec duree=20
+    t_j3_j4 = next(t for t in res_b["tasks"] if t["posteId"] == "p2" and t["start"] == 1410)
+    assert t_j3_j4["end"] == 1440
+    assert t_j3_j4["workSegments"] == [[1410, 1430]]
+    assert t_j3_j4["duree"] == 20
+
+    # Cas 2 : Fenêtre 06:00 -> 06:00 (base=360) avec ressource partagée active en Jour 3
+    postes_std = [
+        {"id": "p1", "nom": "Poste 1", "emplacements": 1, "openStart": "06:00", "openEnd": "14:00", "ressourcePartagee": "OpA"},
+        {"id": "p2", "nom": "Poste 2", "emplacements": 1, "openStart": "06:00", "openEnd": "18:00", "ressourcePartagee": "OpA"},
+    ]
+    cons_std = [
+        {
+            "id": "c1",
+            "nom": "IS1",
+            "operations": [
+                {"posteId": "p1", "duree": 30, "nom": "Op 1"},
+                {"posteId": "p2", "duree": 45, "nom": "Op 2"},
+            ],
+        }
+    ]
+    res_std = steady_state_planner.calculate_ideal_hours(
+        [], postes_std, cons_std,
+        start_hour_str="06:00", freeze_start_hour=True, auto_preload=False,
+        target_obj={"c1": 4}, steady_state_day=3,
+    )
+    assert res_std["day"] == 3
+    assert len(res_std["tasks"]) > 0
+    for t in res_std["tasks"]:
+        assert 360 <= t["start"] < t["end"] <= 1800
+        assert isinstance(t.get("workSegments"), list) and len(t["workSegments"]) > 0
+        for ws, we in t["workSegments"]:
+            assert 360 <= ws < we <= 1800, f"workSegment hors [360, 1800]: [{ws}, {we}]"
+            assert t["start"] <= ws and we <= t["end"]
+        assert t["duree"] == sum(we - ws for ws, we in t["workSegments"])
+
+
+
 
 
 

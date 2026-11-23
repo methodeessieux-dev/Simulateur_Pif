@@ -222,6 +222,24 @@ class SteadyStatePlanner {
         normT.blocageSegments = normalizedBlocageSegments;
         normT.blocage = normalizedBlocageSegments.reduce((sum, s) => sum + (s[1] - s[0]), 0);
 
+        // Normalisation des segments d'usinage (ressources partagées) dans la fenêtre horloge [base, base+1440]
+        if (Array.isArray(t.workSegments)) {
+          const normalizedWorkSegments = [];
+          for (const seg of t.workSegments) {
+            const ws = seg[0];
+            const we = seg[1];
+            const ns = Math.max(baseMinutes, ws - dayStart + baseMinutes);
+            const ne = Math.min(baseMinutes + 1440, we - dayStart + baseMinutes);
+            if (ne > ns) {
+              normalizedWorkSegments.push([ns, ne]);
+            }
+          }
+          normT.workSegments = normalizedWorkSegments;
+          if (normalizedWorkSegments.length > 0) {
+            normT.duree = normalizedWorkSegments.reduce((sum, s) => sum + (s[1] - s[0]), 0);
+          }
+        }
+
         // openStart/openEnd réels du poste conservés : fins de poste respectées + hachures de fermeture
 
         normalizedTasks.push(normT);

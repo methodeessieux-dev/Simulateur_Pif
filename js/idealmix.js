@@ -642,6 +642,10 @@ class IdealMixOptimizer {
       }
     });
 
+    const trueMaxPosteRatio = Object.keys(rawRatios).length > 0
+      ? Math.max(...Object.values(rawRatios))
+      : 0.0;
+
     if (
       rawCapacities['p3'] &&
       rawCapacities['p3'].nom === 'Remontage' &&
@@ -676,12 +680,14 @@ class IdealMixOptimizer {
     const rawSharedCaps = this.computeSharedCapacities(postes, capHorizon);
     const ressourcesLoad = {};
     let bottleneckRessource = null;
+    let maxResRatio = -1;
     for (const [gName, gCap] of Object.entries(rawSharedCaps)) {
-      const used = parseFloat(gCap.postesIds.reduce((s, pid) => s + (usedMap[pid] || 0), 0).toFixed(1));
+      const usedRaw = gCap.postesIds.reduce((s, pid) => s + (usedMap[pid] || 0), 0);
+      const used = parseFloat(usedRaw.toFixed(1));
       const rawCap = gCap.totalMinutes;
       const effCap = Math.max(used, parseFloat(Number(rawCap).toFixed(1)));
       const pct = effCap > 0 ? Math.min(100.0, parseFloat(((used / effCap) * 100).toFixed(1))) : 0;
-      const ratio = rawCap > 0 ? (used / rawCap) : 0;
+      const ratio = rawCap > 0 ? (usedRaw / rawCap) : 0;
       ressourcesLoad[gName] = {
         nom: gName,
         postesIds: [...gCap.postesIds],
@@ -691,8 +697,8 @@ class IdealMixOptimizer {
         rawCapacityMinutes: rawCap,
         percent: pct
       };
-      if (ratio > maxRawRatio) {
-        maxRawRatio = ratio;
+      if (ratio > Math.max(trueMaxPosteRatio, maxResRatio)) {
+        maxResRatio = ratio;
         bottleneckRessource = gName;
       }
     }
