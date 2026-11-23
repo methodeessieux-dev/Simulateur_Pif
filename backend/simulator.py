@@ -124,6 +124,79 @@ def get_active_opening_minutes(makespan: int, open_start_str: str | None = None,
     return get_active_minutes_between(0, makespan, open_start, open_end)
 
 
+def _normalize_ressource(raw) -> str | None:
+    if raw is None:
+        return None
+    val = str(raw).strip()
+    return val or None
+
+
+def _get_poste_ressource(p: dict) -> str | None:
+    raw = p.get("ressourcePartagee") if "ressourcePartagee" in p else p.get("ressource_partagee")
+    return _normalize_ressource(raw)
+
+
+def _get_poste_bounds(p: dict) -> tuple[int, int]:
+    raw_start = p.get("openStart")
+    raw_end = p.get("openEnd")
+    open_start = (
+        raw_start
+        if isinstance(raw_start, int) and not isinstance(raw_start, bool)
+        else parse_time_to_minutes(raw_start or "00:00")
+    )
+    open_end = (
+        raw_end
+        if isinstance(raw_end, int) and not isinstance(raw_end, bool)
+        else parse_time_to_minutes(raw_end or "23:59")
+    )
+    if open_end <= open_start or open_end - open_start >= 1440:
+        return (0, 1440)
+    return (open_start, open_end)
+
+
+def _merge_daily_intervals(postes_group: list) -> list[tuple[int, int]]:
+    if not postes_group:
+        return []
+    intervals = sorted(_get_poste_bounds(p) for p in postes_group)
+    merged: list[list[int]] = []
+    for start, end in intervals:
+        if not merged or start > merged[-1][1]:
+            merged.append([start, end])
+        else:
+            merged[-1][1] = max(merged[-1][1], end)
+    return [(s, e) for s, e in merged]
+
+
+def compute_daily_union_minutes(postes_group: list) -> int:
+    """Calcule l'union quotidienne des minutes d'ouverture des postes d'un groupe."""
+    return sum(end - start for start, end in _merge_daily_intervals(postes_group))
+
+
+def get_union_active_minutes(makespan: int, postes_group: list) -> int:
+    """Calcule les minutes actives dans [0, makespan] sur l'union des plages d'ouverture du groupe."""
+    if makespan <= 0 or not postes_group:
+        return 0
+    merged = _merge_daily_intervals(postes_group)
+    daily_union = sum(end - start for start, end in merged)
+    total_mins = int(makespan)
+    full_days = total_mins // 1440
+    rem = total_mins % 1440
+    partial = sum(max(0, min(rem, end) - start) for start, end in merged)
+    return full_days * daily_union + partial
+
+
+def _is_open_at(t: int, open_start: int, open_end: int) -> bool:
+    if open_end <= open_start or open_end - open_start >= 1440:
+        return True
+    return open_start <= (int(t) % 1440) < open_end
+
+
+def _current_window_end(t: int, open_start: int, open_end: int) -> int | None:
+    if open_end <= open_start or open_end - open_start >= 1440:
+        return None
+    return (int(t) // 1440) * 1440 + open_end
+
+
 class Simulator:
     """Moteur de simulation d'atelier d'essieux."""
 
@@ -133,7 +206,9 @@ class Simulator:
 
         # 1. Initialiser l'état des postes
         poste_state = {}
-        for p in postes:
+        poste_order = {}
+        op_groups = {}
+        for idx, p in enumerate(postes):
             emplacements = max(1, int(p.get("emplacements", 1) or 1))
             open_start = parse_time_to_minutes(p.get("openStart") or "00:00")
             open_end = parse_time_to_minutes(p.get("openEnd") or "23:59")
@@ -152,7 +227,29 @@ class Simulator:
             else:
                 cap_tampon = None
 
-            slots = [{"state": "IDLE", "task": None, "axle": None, "op_idx": None} for _ in range(emplacements)]
+            res_name = _get_poste_ressource(p)
+            poste_order[p["id"]] = idx
+            if res_name is not None:
+                if res_name not in op_groups:
+                    op_groups[res_name] = {
+                        "busy": False,
+                        "postes_ids": [],
+                        "scheduled_checks": set(),
+                    }
+                op_groups[res_name]["postes_ids"].append(p["id"])
+
+            slots = [
+                {
+                    "state": "IDLE",
+                    "task": None,
+                    "axle": None,
+                    "op_idx": None,
+                    "remaining": 0,
+                    "t_ready": 0,
+                    "t_arr_buffer": None,
+                }
+                for _ in range(emplacements)
+            ]
 
             poste_state[p["id"]] = {
                 "id": p["id"],
@@ -161,6 +258,7 @@ class Simulator:
                 "capaciteTampon": cap_tampon,
                 "openStart": open_start,
                 "openEnd": open_end,
+                "ressourcePartagee": res_name,
                 "slots": slots,
                 "buffer": collections.deque(),
                 "waiting_outside": collections.deque(),
@@ -233,7 +331,7 @@ class Simulator:
 
         # 4. File de priorité événementielle
         # Tuple: (t, event_prio, tier, seq, event_type, payload)
-        # event_prio: 0 = FINISH_WORK, 1 = ARRIVE_AT_POSTE
+        # event_prio: 0 = FINISH_WORK / STEP_WORK, 1 = ARRIVE_AT_POSTE, 2 = CHECK_OPERATOR
         # tier: 0 = preload, 1 = regular
         heap = []
         seq_counter = 0
@@ -258,22 +356,29 @@ class Simulator:
                 return True
             return len(p_st["buffer"]) < p_st["capaciteTampon"]
 
-        def start_work_on_slot(p_st, slot_idx, axle, op_idx, t, t_arr_buffer=None):
+        def schedule_check(res_name: str, t_check: int) -> None:
             nonlocal seq_counter
+            grp = op_groups[res_name]
+            if t_check in grp["scheduled_checks"]:
+                return
+            grp["scheduled_checks"].add(t_check)
+            seq_counter += 1
+            heapq.heappush(heap, (t_check, 2, 0, seq_counter, "CHECK_OPERATOR", res_name))
+
+        def _clear_slot(slot: dict) -> None:
+            slot["state"] = "IDLE"
+            slot["task"] = None
+            slot["axle"] = None
+            slot["op_idx"] = None
+            slot["remaining"] = 0
+            slot["t_ready"] = 0
+            slot["t_arr_buffer"] = None
+
+        def _create_task(p_st, slot_idx, axle, op_idx, start_time, end_time, attente_tampon, res_name=None):
             ops = axle["operations"]
             op = ops[op_idx]
             duree = int(op.get("duree", 0) or 0)
             delai = int(op.get("delai", 0) or 0)
-            start_time = add_active_minutes(t, 0, p_st["openStart"], p_st["openEnd"])
-            end_time = add_active_minutes(start_time, duree, p_st["openStart"], p_st["openEnd"])
-
-            if t_arr_buffer is not None:
-                attente_tampon = get_active_minutes_between(
-                    t_arr_buffer, start_time, p_st["openStart"], p_st["openEnd"]
-                )
-            else:
-                attente_tampon = 0
-
             cons = cons_by_id.get(axle["consistanceId"]) or {}
             is_preload = axle.get("isPreload", False)
 
@@ -306,13 +411,50 @@ class Simulator:
             }
             if is_preload:
                 task["isPreload"] = True
+            if res_name is not None:
+                task["workSegments"] = []
+                task["ressourcePartagee"] = res_name
+            return task
 
+        def start_work_on_slot(p_st, slot_idx, axle, op_idx, t, t_arr_buffer=None):
+            nonlocal seq_counter
+            op = axle["operations"][op_idx]
+            duree = int(op.get("duree", 0) or 0)
+            res_name = p_st["ressourcePartagee"]
+
+            if res_name is not None:
+                p_st["slots"][slot_idx] = {
+                    "state": "WAITING_OPERATOR",
+                    "task": None,
+                    "axle": axle,
+                    "op_idx": op_idx,
+                    "remaining": duree,
+                    "t_ready": t,
+                    "t_arr_buffer": t_arr_buffer,
+                }
+                schedule_check(res_name, t)
+                return
+
+            start_time = add_active_minutes(t, 0, p_st["openStart"], p_st["openEnd"])
+            end_time = add_active_minutes(start_time, duree, p_st["openStart"], p_st["openEnd"])
+
+            if t_arr_buffer is not None:
+                attente_tampon = get_active_minutes_between(
+                    t_arr_buffer, start_time, p_st["openStart"], p_st["openEnd"]
+                )
+            else:
+                attente_tampon = 0
+
+            task = _create_task(p_st, slot_idx, axle, op_idx, start_time, end_time, attente_tampon)
             tasks.append(task)
             p_st["slots"][slot_idx] = {
                 "state": "WORKING",
                 "task": task,
                 "axle": axle,
                 "op_idx": op_idx,
+                "remaining": 0,
+                "t_ready": t,
+                "t_arr_buffer": None,
             }
             seq_counter += 1
             heapq.heappush(heap, (end_time, 0, 0, seq_counter, "FINISH_WORK", (p_st["id"], slot_idx)))
@@ -366,10 +508,7 @@ class Simulator:
                     prev_task["blocageSegments"] = get_active_intervals_between(
                         prev_task["end"], t, prev_p_st["openStart"], prev_p_st["openEnd"]
                     )
-                    prev_s["state"] = "IDLE"
-                    prev_s["task"] = None
-                    prev_s["axle"] = None
-                    prev_s["op_idx"] = None
+                    _clear_slot(prev_s)
                     on_slot_freed(prev_p_st, prev_s_idx, t)
 
                 w_delai = int(w_axle["operations"][w_op_idx].get("delai", 0) or 0)
@@ -379,6 +518,49 @@ class Simulator:
                     heapq.heappush(heap, (t + w_delai, 1, tier, seq_counter, "ARRIVE_AT_POSTE", (w_axle, w_op_idx)))
                 else:
                     admit_axle_directly(p_st, w_axle, w_op_idx, t)
+
+        def complete_operation_on_slot(p_st, slot, s_idx, t):
+            nonlocal seq_counter
+            task = slot["task"]
+            axle = slot["axle"]
+            op_idx = slot["op_idx"]
+            ops = axle["operations"]
+
+            if op_idx == len(ops) - 1:
+                # Dernière opération
+                task["departure"] = t
+                task["blocage"] = 0
+                task["blocageSegments"] = []
+                _clear_slot(slot)
+                on_slot_freed(p_st, s_idx, t)
+            else:
+                next_op = ops[op_idx + 1]
+                next_p_st = poste_state[next_op["posteId"]]
+                delai = int(next_op.get("delai", 0) or 0)
+
+                # Peut-il être admis sur next_p_st immédiatement ?
+                if not next_p_st["waiting_outside"] and can_admit_outside(next_p_st):
+                    task["departure"] = t
+                    task["blocage"] = 0
+                    task["blocageSegments"] = []
+                    _clear_slot(slot)
+                    on_slot_freed(p_st, s_idx, t)
+
+                    if delai > 0:
+                        seq_counter += 1
+                        tier_axle = 0 if axle.get("isPreload") else 1
+                        heapq.heappush(heap, (t + delai, 1, tier_axle, seq_counter, "ARRIVE_AT_POSTE", (axle, op_idx + 1)))
+                    else:
+                        admit_axle_directly(next_p_st, axle, op_idx + 1, t)
+                else:
+                    # Bloqué sur le slot courant
+                    slot["state"] = "BLOCKED"
+                    next_p_st["waiting_outside"].append({
+                        "axle": axle,
+                        "op_idx": op_idx + 1,
+                        "prev_poste_id": p_st["id"],
+                        "prev_slot_idx": s_idx,
+                    })
 
         # 5. Boucle principale événementielle
         while heap:
@@ -390,53 +572,31 @@ class Simulator:
                 slot = p_st["slots"][s_idx]
                 if slot["state"] != "WORKING":
                     continue
+                complete_operation_on_slot(p_st, slot, s_idx, t)
 
+            elif event_type == "STEP_WORK":
+                p_id, s_idx, seg_start, rem_after = payload
+                p_st = poste_state[p_id]
+                slot = p_st["slots"][s_idx]
+                if slot["state"] != "WORKING":
+                    continue
+
+                res_name = p_st["ressourcePartagee"]
                 task = slot["task"]
-                axle = slot["axle"]
-                op_idx = slot["op_idx"]
-                ops = axle["operations"]
+                task["workSegments"].append([seg_start, t])
+                task["end"] = t
+                op_groups[res_name]["busy"] = False
 
-                if op_idx == len(ops) - 1:
-                    # Dernière opération
-                    task["departure"] = t
-                    task["blocage"] = 0
-                    task["blocageSegments"] = []
-                    slot["state"] = "IDLE"
-                    slot["task"] = None
-                    slot["axle"] = None
-                    slot["op_idx"] = None
-                    on_slot_freed(p_st, s_idx, t)
+                if rem_after > 0:
+                    slot["state"] = "WAITING_OPERATOR"
+                    slot["remaining"] = rem_after
+                    slot["t_ready"] = t
+                    schedule_check(res_name, t)
+                    next_open = add_active_minutes(t, 0, p_st["openStart"], p_st["openEnd"])
+                    schedule_check(res_name, next_open)
                 else:
-                    next_op = ops[op_idx + 1]
-                    next_p_st = poste_state[next_op["posteId"]]
-                    delai = int(next_op.get("delai", 0) or 0)
-
-                    # Peut-il être admis sur next_p_st immédiatement ?
-                    if not next_p_st["waiting_outside"] and can_admit_outside(next_p_st):
-                        task["departure"] = t
-                        task["blocage"] = 0
-                        task["blocageSegments"] = []
-                        slot["state"] = "IDLE"
-                        slot["task"] = None
-                        slot["axle"] = None
-                        slot["op_idx"] = None
-                        on_slot_freed(p_st, s_idx, t)
-
-                        if delai > 0:
-                            seq_counter += 1
-                            tier_axle = 0 if axle.get("isPreload") else 1
-                            heapq.heappush(heap, (t + delai, 1, tier_axle, seq_counter, "ARRIVE_AT_POSTE", (axle, op_idx + 1)))
-                        else:
-                            admit_axle_directly(next_p_st, axle, op_idx + 1, t)
-                    else:
-                        # Bloqué sur le slot courant
-                        slot["state"] = "BLOCKED"
-                        next_p_st["waiting_outside"].append({
-                            "axle": axle,
-                            "op_idx": op_idx + 1,
-                            "prev_poste_id": p_st["id"],
-                            "prev_slot_idx": s_idx,
-                        })
+                    complete_operation_on_slot(p_st, slot, s_idx, t)
+                    schedule_check(res_name, t)
 
             elif event_type == "ARRIVE_AT_POSTE":
                 axle, op_idx = payload
@@ -453,6 +613,103 @@ class Simulator:
                         "prev_slot_idx": None,
                     })
 
+            elif event_type == "CHECK_OPERATOR":
+                res_name = payload
+                grp = op_groups[res_name]
+                grp["scheduled_checks"].discard(t)
+                if grp["busy"]:
+                    continue
+
+                waiting_candidates = []
+                for pid in grp["postes_ids"]:
+                    cand_p_st = poste_state[pid]
+                    for s_idx, cand_slot in enumerate(cand_p_st["slots"]):
+                        if cand_slot["state"] == "WAITING_OPERATOR":
+                            waiting_candidates.append((cand_p_st, s_idx, cand_slot))
+
+                if not waiting_candidates:
+                    continue
+
+                open_candidates = [
+                    (cand_p_st, s_idx, cand_slot)
+                    for cand_p_st, s_idx, cand_slot in waiting_candidates
+                    if _is_open_at(t, cand_p_st["openStart"], cand_p_st["openEnd"])
+                ]
+
+                if not open_candidates:
+                    t_next = min(
+                        add_active_minutes(t, 0, cand_p_st["openStart"], cand_p_st["openEnd"])
+                        for cand_p_st, _, _ in waiting_candidates
+                    )
+                    schedule_check(res_name, t_next)
+                    continue
+
+                def _candidate_score(item):
+                    cand_p_st, s_idx, cand_slot = item
+                    unblocks_upstream = (
+                        1 if any(w.get("prev_poste_id") is not None for w in cand_p_st["waiting_outside"]) else 0
+                    )
+                    feeds_idle_downstream = 0
+                    cand_ops = cand_slot["axle"]["operations"]
+                    cand_op_idx = cand_slot["op_idx"]
+                    if cand_op_idx + 1 < len(cand_ops):
+                        next_pid = cand_ops[cand_op_idx + 1]["posteId"]
+                        next_p_st = poste_state[next_pid]
+                        if (
+                            any(s["state"] == "IDLE" for s in next_p_st["slots"])
+                            and not next_p_st["buffer"]
+                            and not next_p_st["waiting_outside"]
+                        ):
+                            feeds_idle_downstream = 1
+                    return (
+                        unblocks_upstream,
+                        feeds_idle_downstream,
+                        poste_order[cand_p_st["id"]],
+                        -cand_slot["t_ready"],
+                        -s_idx,
+                    )
+
+                best_p_st, best_s_idx, best_slot = max(open_candidates, key=_candidate_score)
+                grp["busy"] = True
+                best_slot["state"] = "WORKING"
+
+                if best_slot["task"] is None:
+                    t_arr_buf = best_slot["t_arr_buffer"]
+                    attente_tampon = (
+                        get_active_minutes_between(
+                            t_arr_buf, t, best_p_st["openStart"], best_p_st["openEnd"]
+                        )
+                        if t_arr_buf is not None
+                        else 0
+                    )
+                    task = _create_task(
+                        best_p_st,
+                        best_s_idx,
+                        best_slot["axle"],
+                        best_slot["op_idx"],
+                        t,
+                        t,
+                        attente_tampon,
+                        res_name=res_name,
+                    )
+                    tasks.append(task)
+                    best_slot["task"] = task
+
+                rem = best_slot["remaining"]
+                w_end = _current_window_end(t, best_p_st["openStart"], best_p_st["openEnd"])
+                if w_end is None or t + rem <= w_end:
+                    seg_end = t + rem
+                    rem_after = 0
+                else:
+                    seg_end = w_end
+                    rem_after = rem - (w_end - t)
+
+                seq_counter += 1
+                heapq.heappush(
+                    heap,
+                    (seg_end, 0, 0, seq_counter, "STEP_WORK", (best_p_st["id"], best_s_idx, t, rem_after)),
+                )
+
         makespan = max((t["departure"] for t in tasks), default=0)
         stats = self._compute_stats(tasks, postes, makespan, total_axles)
 
@@ -467,6 +724,7 @@ class Simulator:
             return {}
 
         occupation_by_poste = {}
+        ressources_groups = {}
         for p in postes:
             poste_tasks = [t for t in tasks if t["posteId"] == p["id"]]
             total_work = sum(t["duree"] for t in poste_tasks)
@@ -476,6 +734,7 @@ class Simulator:
             capacity = emplacements * active_mins
             taux = int(round((total_work / capacity) * 100)) if capacity > 0 else 0
             taux_blocage = int(round((total_blocage / capacity) * 100)) if capacity > 0 else 0
+            res_name = _get_poste_ressource(p)
             occupation_by_poste[p["id"]] = {
                 "nom": p["nom"],
                 "taux": taux,
@@ -483,6 +742,23 @@ class Simulator:
                 "dureeBlocage": total_blocage,
                 "tauxBlocage": taux_blocage,
                 "capaciteMinutes": capacity,
+                "ressourcePartagee": res_name,
+            }
+            if res_name is not None:
+                ressources_groups.setdefault(res_name, []).append(p)
+
+        occupation_by_ressource = {}
+        for res_name, group_postes in ressources_groups.items():
+            group_ids = {p["id"] for p in group_postes}
+            total_work = sum(t["duree"] for t in tasks if t["posteId"] in group_ids)
+            cap = get_union_active_minutes(makespan, group_postes)
+            taux = int(round((total_work / cap) * 100)) if cap > 0 else 0
+            occupation_by_ressource[res_name] = {
+                "nom": res_name,
+                "postes": [p["nom"] for p in group_postes],
+                "dureeUsinage": total_work,
+                "capaciteMinutes": cap,
+                "taux": taux,
             }
 
         wait_by_essieu = {}
@@ -515,6 +791,7 @@ class Simulator:
             "totalBlocage": total_blocage,
             "avgBlocage": avg_blocage,
             "occupationByPoste": occupation_by_poste,
+            "occupationByRessource": occupation_by_ressource,
             "totalOccupation": total_occ,
         }
 

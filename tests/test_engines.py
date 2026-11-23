@@ -9,6 +9,8 @@ from backend.simulator import (
     get_active_opening_minutes,
     get_active_minutes_between,
     get_active_intervals_between,
+    compute_daily_union_minutes,
+    get_union_active_minutes,
 )
 from backend.optimizer import optimizer
 from backend.steadystate import steady_state_planner
@@ -580,6 +582,240 @@ def test_external_arrival_waiting_outside_no_double_delai():
     assert task_e2["start"] == 15
     assert task_e2["end"] == 25
     assert res["makespan"] == 25
+
+
+def test_shared_resource_two_postes_no_overlap():
+    postes = [
+        {"id": "p1", "nom": "P1", "emplacements": 1, "openStart": "00:00", "openEnd": "23:59", "ressourcePartagee": "Op1"},
+        {"id": "p2", "nom": "P2", "emplacements": 1, "openStart": "00:00", "openEnd": "23:59", "ressourcePartagee": "Op1"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "O1", "duree": 10, "delai": 0},
+                {"id": "o2", "posteId": "p2", "nom": "O2", "duree": 15, "delai": 0},
+            ],
+        }
+    ]
+    essieux = [
+        {"id": "e1", "nom": "E1", "consistanceId": "c1", "arrivalTime": 0},
+        {"id": "e2", "nom": "E2", "consistanceId": "c1", "arrivalTime": 0},
+    ]
+
+    res = simulator.simulate(essieux, postes, consistances)
+    assert res["makespan"] == 50
+
+    sorted_tasks = sorted(res["tasks"], key=lambda t: (t["start"], t["end"]))
+    for i in range(len(sorted_tasks) - 1):
+        assert sorted_tasks[i]["end"] <= sorted_tasks[i + 1]["start"]
+
+    assert res["stats"]["occupationByPoste"]["p1"]["ressourcePartagee"] == "Op1"
+    assert "occupationByRessource" in res["stats"]
+    op1_stats = res["stats"]["occupationByRessource"]["Op1"]
+    assert op1_stats["nom"] == "Op1"
+    assert op1_stats["postes"] == ["P1", "P2"]
+    assert op1_stats["dureeUsinage"] == 50
+    assert op1_stats["capaciteMinutes"] == 50
+    assert op1_stats["taux"] == 100
+
+
+def test_shared_resource_single_poste_multi_slots():
+    postes = [
+        {"id": "p1", "nom": "P1", "emplacements": 2, "openStart": "00:00", "openEnd": "23:59", "ressourcePartagee": "Op1"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [
+                {"id": "o1", "posteId": "p1", "nom": "O1", "duree": 20, "delai": 0},
+            ],
+        }
+    ]
+    essieux = [
+        {"id": "e1", "nom": "E1", "consistanceId": "c1", "arrivalTime": 0},
+        {"id": "e2", "nom": "E2", "consistanceId": "c1", "arrivalTime": 0},
+    ]
+
+    res = simulator.simulate(essieux, postes, consistances)
+    assert res["makespan"] == 40
+
+    tasks_sorted = sorted(res["tasks"], key=lambda t: t["start"])
+    assert len(tasks_sorted) == 2
+    assert tasks_sorted[0]["slotIdx"] == 0
+    assert tasks_sorted[0]["start"] == 0
+    assert tasks_sorted[0]["end"] == 20
+    assert tasks_sorted[1]["slotIdx"] == 1
+    assert tasks_sorted[1]["start"] == 20
+    assert tasks_sorted[1]["end"] == 40
+    assert tasks_sorted[1]["workSegments"] == [[20, 40]]
+    assert res["stats"]["occupationByPoste"]["p1"]["taux"] == 50
+    assert res["stats"]["occupationByRessource"]["Op1"]["taux"] == 100
+
+
+def test_shared_resource_different_hours_switch_and_resume():
+    postes = [
+        {"id": "p1", "nom": "P1", "emplacements": 1, "openStart": "06:00", "openEnd": "06:20", "ressourcePartagee": "Op1"},
+        {"id": "p2", "nom": "P2", "emplacements": 1, "openStart": "06:20", "openEnd": "07:00", "ressourcePartagee": "Op1"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [{"id": "o1", "posteId": "p1", "nom": "O1", "duree": 30, "delai": 0}],
+        },
+        {
+            "id": "c2",
+            "nom": "C2",
+            "operations": [{"id": "o2", "posteId": "p2", "nom": "O2", "duree": 20, "delai": 0}],
+        },
+    ]
+    essieux = [
+        {"id": "e1", "nom": "E1", "consistanceId": "c1", "arrivalTime": 360},
+        {"id": "e2", "nom": "E2", "consistanceId": "c2", "arrivalTime": 380},
+    ]
+
+    res = simulator.simulate(essieux, postes, consistances)
+    t_e1 = next(t for t in res["tasks"] if t["essieuxId"] == "e1")
+    t_e2 = next(t for t in res["tasks"] if t["essieuxId"] == "e2")
+
+    assert t_e1["start"] == 360
+    assert t_e1["end"] == 1810
+    assert t_e1["departure"] == 1810
+    assert t_e1["duree"] == 30
+    assert t_e1["workSegments"] == [[360, 380], [1800, 1810]]
+    assert t_e1["ressourcePartagee"] == "Op1"
+
+    assert t_e2["start"] == 380
+    assert t_e2["end"] == 400
+    assert t_e2["workSegments"] == [[380, 400]]
+    assert res["makespan"] == 1810
+
+    assert compute_daily_union_minutes(postes) == 60
+    assert get_union_active_minutes(1810, postes) == 70
+    assert res["stats"]["occupationByRessource"]["Op1"]["capaciteMinutes"] == 70
+
+
+def test_shared_resource_closed_poste_does_not_block_open_poste():
+    postes = [
+        {"id": "p1", "nom": "P1", "emplacements": 1, "openStart": "08:00", "openEnd": "12:00", "ressourcePartagee": "Op1"},
+        {"id": "p2", "nom": "P2", "emplacements": 1, "openStart": "06:00", "openEnd": "12:00", "ressourcePartagee": "Op1"},
+    ]
+    consistances = [
+        {
+            "id": "c1",
+            "nom": "C1",
+            "operations": [{"id": "o1", "posteId": "p1", "nom": "O1", "duree": 20, "delai": 0}],
+        },
+        {
+            "id": "c2",
+            "nom": "C2",
+            "operations": [{"id": "o2", "posteId": "p2", "nom": "O2", "duree": 140, "delai": 0}],
+        },
+    ]
+    essieux = [
+        {"id": "e1", "nom": "E1", "consistanceId": "c1", "arrivalTime": 360},
+        {"id": "e2", "nom": "E2", "consistanceId": "c2", "arrivalTime": 360},
+    ]
+
+    res = simulator.simulate(essieux, postes, consistances)
+    t_e1 = next(t for t in res["tasks"] if t["essieuxId"] == "e1")
+    t_e2 = next(t for t in res["tasks"] if t["essieuxId"] == "e2")
+
+    assert t_e2["start"] == 360
+    assert t_e2["end"] == 500
+    assert t_e2["workSegments"] == [[360, 500]]
+    assert t_e1["start"] == 500
+    assert t_e1["end"] == 520
+    assert t_e1["workSegments"] == [[500, 520]]
+    assert res["makespan"] == 520
+    assert "Op1" in res["stats"]["occupationByRessource"]
+
+
+def test_shared_resource_arbitration_unblocks_downstream():
+    # Cas A (unblocks_upstream): p1 et p3 partagent Op1, p2 (dédié, tampon 0) est BLOCKED
+    # en attente d'entrer sur p3. À t=20, p1 (qui alimente p4 IDLE) et p3 (sans aval IDLE)
+    # sont prêts en WAITING_OPERATOR -> unblocks_upstream doit choisir p3.
+    postes_a = [
+        {"id": "p1", "nom": "P1", "emplacements": 2, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59", "ressourcePartagee": "Op1"},
+        {"id": "p2", "nom": "P2", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p3", "nom": "P3", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59", "ressourcePartagee": "Op1"},
+        {"id": "p4", "nom": "P4", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+    ]
+    cons_a = [
+        {"id": "c_busy", "nom": "Busy", "operations": [{"id": "o1", "posteId": "p1", "nom": "O1", "duree": 20, "delai": 0}]},
+        {"id": "c_p1_p4", "nom": "P1P4", "operations": [
+            {"id": "o2", "posteId": "p1", "nom": "O2", "duree": 10, "delai": 0},
+            {"id": "o3", "posteId": "p4", "nom": "O3", "duree": 10, "delai": 0},
+        ]},
+        {"id": "c_p3", "nom": "P3Only", "operations": [{"id": "o4", "posteId": "p3", "nom": "O4", "duree": 10, "delai": 0}]},
+        {"id": "c_p2_p3", "nom": "P2P3", "operations": [
+            {"id": "o5", "posteId": "p2", "nom": "O5", "duree": 5, "delai": 0},
+            {"id": "o6", "posteId": "p3", "nom": "O6", "duree": 10, "delai": 0},
+        ]},
+    ]
+    essieux_a = [
+        {"id": "e_busy", "nom": "EB", "consistanceId": "c_busy", "arrivalTime": 0},
+        {"id": "e_p1", "nom": "EP1", "consistanceId": "c_p1_p4", "arrivalTime": 2},
+        {"id": "e_p3", "nom": "EP3", "consistanceId": "c_p3", "arrivalTime": 5},
+        {"id": "e_p2", "nom": "EP2", "consistanceId": "c_p2_p3", "arrivalTime": 5},
+    ]
+    res_a = simulator.simulate(essieux_a, postes_a, cons_a)
+    t_ep3 = next(t for t in res_a["tasks"] if t["essieuxId"] == "e_p3" and t["posteId"] == "p3")
+    t_ep1 = next(t for t in res_a["tasks"] if t["essieuxId"] == "e_p1" and t["posteId"] == "p1")
+    t_ep2 = next(t for t in res_a["tasks"] if t["essieuxId"] == "e_p2" and t["posteId"] == "p2")
+    assert t_ep3["start"] == 20
+    assert t_ep2["departure"] == 30
+    assert t_ep1["start"] == 30
+
+    # Cas B1 (feeds_idle_downstream): p3 alimente p4 IDLE et gagne devant p1 même si p1 est plus loin dans postes et prêt avant
+    postes_b1 = [
+        {"id": "p3", "nom": "P3", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59", "ressourcePartagee": "Op1"},
+        {"id": "p4", "nom": "P4", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59"},
+        {"id": "p1", "nom": "P1", "emplacements": 2, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59", "ressourcePartagee": "Op1"},
+    ]
+    cons_b1 = [
+        {"id": "c_busy", "nom": "Busy", "operations": [{"id": "o1", "posteId": "p1", "nom": "O1", "duree": 20, "delai": 0}]},
+        {"id": "c_p1", "nom": "P1", "operations": [{"id": "o2", "posteId": "p1", "nom": "O2", "duree": 10, "delai": 0}]},
+        {"id": "c_p3_p4", "nom": "P3P4", "operations": [
+            {"id": "o3", "posteId": "p3", "nom": "O3", "duree": 10, "delai": 0},
+            {"id": "o4", "posteId": "p4", "nom": "O4", "duree": 10, "delai": 0},
+        ]},
+    ]
+    essieux_b1 = [
+        {"id": "e_busy", "nom": "EB", "consistanceId": "c_busy", "arrivalTime": 0},
+        {"id": "e_p1", "nom": "EP1", "consistanceId": "c_p1", "arrivalTime": 2},
+        {"id": "e_p3", "nom": "EP3", "consistanceId": "c_p3_p4", "arrivalTime": 5},
+    ]
+    res_b1 = simulator.simulate(essieux_b1, postes_b1, cons_b1)
+    t_b1_p3 = next(t for t in res_b1["tasks"] if t["essieuxId"] == "e_p3" and t["posteId"] == "p3")
+    t_b1_p1 = next(t for t in res_b1["tasks"] if t["essieuxId"] == "e_p1" and t["posteId"] == "p1")
+    assert t_b1_p3["start"] == 20
+    assert t_b1_p1["start"] == 30
+
+    # Cas B2 (poste_order_desc): sans amont bloqué ni aval IDLE, le poste le plus en aval dans postes (p3) gagne devant p1
+    postes_b2 = [
+        {"id": "p1", "nom": "P1", "emplacements": 2, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59", "ressourcePartagee": "Op1"},
+        {"id": "p3", "nom": "P3", "emplacements": 1, "capaciteTampon": 0, "openStart": "00:00", "openEnd": "23:59", "ressourcePartagee": "Op1"},
+    ]
+    cons_b2 = [
+        {"id": "c_busy", "nom": "Busy", "operations": [{"id": "o1", "posteId": "p1", "nom": "O1", "duree": 20, "delai": 0}]},
+        {"id": "c_p1", "nom": "P1", "operations": [{"id": "o2", "posteId": "p1", "nom": "O2", "duree": 10, "delai": 0}]},
+        {"id": "c_p3", "nom": "P3", "operations": [{"id": "o3", "posteId": "p3", "nom": "O3", "duree": 10, "delai": 0}]},
+    ]
+    essieux_b2 = [
+        {"id": "e_busy", "nom": "EB", "consistanceId": "c_busy", "arrivalTime": 0},
+        {"id": "e_p1", "nom": "EP1", "consistanceId": "c_p1", "arrivalTime": 2},
+        {"id": "e_p3", "nom": "EP3", "consistanceId": "c_p3", "arrivalTime": 5},
+    ]
+    res_b2 = simulator.simulate(essieux_b2, postes_b2, cons_b2)
+    t_b2_p3 = next(t for t in res_b2["tasks"] if t["essieuxId"] == "e_p3" and t["posteId"] == "p3")
+    t_b2_p1 = next(t for t in res_b2["tasks"] if t["essieuxId"] == "e_p1" and t["posteId"] == "p1")
+    assert t_b2_p3["start"] == 20
+    assert t_b2_p1["start"] == 30
+
 
 
 
