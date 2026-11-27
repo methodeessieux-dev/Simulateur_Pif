@@ -1,13 +1,77 @@
 {
-  "consistances": [],
+  "consistances": [
+    {
+      "couleur": "#3b82f6",
+      "id": "c_1795181360411_m9xxz",
+      "nom": "KE2",
+      "operations": [
+        {
+          "delai": 0,
+          "duree": 60,
+          "id": "op_1795181384947_xvpbk",
+          "nom": "Démontage",
+          "posteId": "p_1795181166887_foa29"
+        },
+        {
+          "delai": 0,
+          "duree": 45,
+          "id": "op_1795181479273_qusi8",
+          "nom": "nettoyage",
+          "posteId": "p_1795181456338_prjbi"
+        },
+        {
+          "delai": 0,
+          "duree": 105,
+          "id": "op_1795181713263_v4ned",
+          "nom": "remontage",
+          "posteId": "p_1795181584440_2lbme"
+        },
+        {
+          "delai": 0,
+          "duree": 90,
+          "id": "op_1795181720575_1a7tf",
+          "nom": "passage au banc",
+          "posteId": "p_1795181610416_zsmi5"
+        }
+      ]
+    }
+  ],
   "postes": [
     {
-      "id": "p_1795179347181_1l57j",
-      "nom": "poste 1",
-      "emplacements": 1,
       "capaciteTampon": null,
-      "openStart": "00:00",
-      "openEnd": "23:59"
+      "emplacements": 1,
+      "id": "p_1795181166887_foa29",
+      "nom": "Démontage",
+      "openEnd": "10:15",
+      "openStart": "06:00",
+      "ressourcePartagee": null
+    },
+    {
+      "capaciteTampon": null,
+      "emplacements": 3,
+      "id": "p_1795181456338_prjbi",
+      "nom": "nettoyage",
+      "openEnd": "13:15",
+      "openStart": "06:00",
+      "ressourcePartagee": null
+    },
+    {
+      "capaciteTampon": null,
+      "emplacements": 2,
+      "id": "p_1795181584440_2lbme",
+      "nom": "remontage",
+      "openEnd": "13:15",
+      "openStart": "06:00",
+      "ressourcePartagee": null
+    },
+    {
+      "capaciteTampon": 1,
+      "emplacements": 2,
+      "id": "p_1795181610416_zsmi5",
+      "nom": "passage au banc",
+      "openEnd": "13:15",
+      "openStart": "06:00",
+      "ressourcePartagee": null
     }
   ]
 }
